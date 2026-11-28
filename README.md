@@ -8,7 +8,7 @@ StormWarden is Stormsmith's partner. Stormsmith runs the game servers. StormWard
   - Output streams live into an embed, and every run is logged with full output.
   - Failures **ping** a role or person you pick in the log channel.
   - Script commands are **hidden** from everyone except the roles or people you grant them to.
-- **Feature requests into Vikunja.** Each container gets its own request project, role-gated from the web UI. `/request <project>` opens a form, files a task in the linked Vikunja project, and starts a Discord thread with a **triage panel** for admins (Kanban column and label dropdowns, filled from Vikunja). Thread replies become Vikunja comments, and Vikunja comments get posted back into the thread. When the task is marked done, the thread gets a closing note and is archived.
+- **Feature requests into Vikunja.** Each container gets its own request project, role-gated from the web UI. `/request <project>` opens a form, files a task in the linked Vikunja project, and starts a Discord thread with a **triage panel** for admins: **To do / Doing / Done / Not Possible** buttons, plus Kanban column and label dropdowns filled from Vikunja. The request post carries a status reaction (📋 🔨 ✅ ❌). Thread replies become Vikunja comments, and Vikunja comments get posted back into the thread. Done and Not Possible (with an optional note) close and archive the thread; **Reopen** brings it back.
 - **Hands off itself and Stormsmith.** StormWarden refuses to control its own container (no self-restart or self-update) and any container Stormsmith manages. It learns which those are from Stormsmith's own database.
 - **Panels.** Embed messages in a channel kept in sync with markdown: type it in the web UI, or point it at a public GitHub file such as a bot's `COMMANDS.md` and it updates itself whenever the file changes.
 - **Web control panel** for you, LAN-only. Sign in with a password, or with Discord as a backup (linked accounts only). You can switch password sign-in off entirely. Manage containers, per-role and per-user grants, scripts and their run history, request projects, Discord bot settings, web users, and an audit log of who did what.
@@ -174,10 +174,17 @@ Commands are registered as **guild** commands, so changes show up within seconds
    - The **container** (fills in the name and key)
    - The **Vikunja project**
    - The **thread channel**: a forum channel gets one post per request; a text channel gets a message plus a thread
+   - The **status buttons**: which Kanban column each of To do / Doing / Done / Not Possible moves the task to. They're pre-filled from the column names (and the view's default / done columns), and a status with no column gets no button. Vikunja has no "Not Possible" column by default, so create one first.
    - The **triage labels** to offer (max 25)
    - **Who can request**: the roles or people. Empty means admins only.
 
-Each new request thread gets a **🗂️ Triage** panel with two dropdowns, filled from Vikunja: the project's Kanban columns (the task starts in the default column) and the labels. Only Warden admins can use them. Changes apply to the task right away, and the panel updates to show the current state. Adding or removing labels only touches the labels the panel offers, so labels you add directly in Vikunja are left alone.
+Each new request thread gets a **🗂️ Triage** panel with status buttons and two dropdowns, filled from Vikunja: the project's Kanban columns (the task starts in the default column) and the labels. Only Warden admins can use them.
+
+**Status buttons.** Each one moves the task to its mapped column and swaps the reaction on the request post (📋 To do, 🔨 Doing, ✅ Done, ❌ Not Possible). StormWarden only removes its own reactions. Picking a mapped column from the dropdown does the same thing.
+- **Done** and **Not Possible** open a form with an optional note (the reason, for Not Possible). The note is posted in the thread, which pings the requester, and added to the Vikunja task as a comment. Then the thread is archived and the panel shows a **Reopen** button. Only Done marks the task done in Vikunja.
+- **Reopen** moves the task back to To do, clears its done flag, and unarchives the thread.
+- **Changes in Vikunja sync too** (on each poll): moving a card to a mapped column updates the reaction, a mapped Done/Not Possible column (or ticking done) closes the thread, and moving a closed task back to To do or Doing reopens it. Vikunja lists at most 50 tasks per column, so a task deep in a long column is treated as "unchanged" until it's back near the top.
+ Changes apply to the task right away, and the panel updates to show the current state. Adding or removing labels only touches the labels the panel offers, so labels you add directly in Vikunja are left alone.
 
 StormWarden targets Vikunja's **`/api/v2`** (Vikunja ≥ 2.4). If a route isn't there, it automatically retries the `/api/v1` form, so older instances work too.
 

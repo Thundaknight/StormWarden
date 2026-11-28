@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { config } from './config';
 import type {
-  AuditEntry, ContainerGrant, FeatureRequest, ManagedContainer, Panel, RunStatus, Script, ScriptRun, SubjectRef,
+  AuditEntry, ContainerGrant, FeatureRequest, ManagedContainer, Panel, RequestStatus, RunStatus, Script, ScriptRun, SubjectRef,
   SubjectType, User, VikunjaProjectMap,
 } from './types';
 
@@ -93,7 +93,10 @@ export function initDb(): void {
       display_name TEXT NOT NULL,
       vikunja_project_id INTEGER NOT NULL,
       channel_id TEXT NOT NULL DEFAULT '',
-      enabled INTEGER NOT NULL DEFAULT 1
+      enabled INTEGER NOT NULL DEFAULT 1,
+      container_id INTEGER REFERENCES containers(id) ON DELETE SET NULL,
+      label_ids TEXT NOT NULL DEFAULT '[]',
+      status_buckets TEXT NOT NULL DEFAULT '{}'
     );
 
     CREATE TABLE IF NOT EXISTS vikunja_project_grants (
@@ -113,6 +116,9 @@ export function initDb(): void {
       requester_name TEXT NOT NULL,
       title TEXT NOT NULL,
       done INTEGER NOT NULL DEFAULT 0,
+      bucket_id INTEGER NOT NULL DEFAULT 0,
+      triage_message_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_requests_thread ON feature_requests(thread_id);
@@ -167,6 +173,8 @@ export function initDb(): void {
   addColumn('vikunja_projects', 'label_ids', "TEXT NOT NULL DEFAULT '[]'");
   addColumn('feature_requests', 'bucket_id', 'INTEGER NOT NULL DEFAULT 0');
   addColumn('feature_requests', 'triage_message_id', "TEXT NOT NULL DEFAULT ''");
+  addColumn('feature_requests', 'status', "TEXT NOT NULL DEFAULT ''");
+  addColumn('vikunja_projects', 'status_buckets', "TEXT NOT NULL DEFAULT '{}'");
 
   // A run left 'running' means the process died mid-run (container restart). Close it out.
   db.prepare(`UPDATE script_runs SET status = 'error', finished_at = datetime('now'),
@@ -405,15 +413,16 @@ export function getProjectMapByKey(key: string): VikunjaProjectMap | undefined {
   return db.prepare('SELECT * FROM vikunja_projects WHERE key = ?').get(key) as VikunjaProjectMap | undefined;
 }
 export type ProjectMapInput = Pick<VikunjaProjectMap, 'key' | 'display_name' | 'vikunja_project_id' | 'channel_id' | 'enabled'
-  | 'container_id' | 'label_ids'>;
+  | 'container_id' | 'label_ids' | 'status_buckets'>;
 export function createProjectMap(p: ProjectMapInput): VikunjaProjectMap {
-  const r = db.prepare(`INSERT INTO vikunja_projects (key, display_name, vikunja_project_id, channel_id, enabled, container_id, label_ids)
-    VALUES (@key, @display_name, @vikunja_project_id, @channel_id, @enabled, @container_id, @label_ids)`).run(p);
+  const r = db.prepare(`INSERT INTO vikunja_projects (key, display_name, vikunja_project_id, channel_id, enabled, container_id, label_ids, status_buckets)
+    VALUES (@key, @display_name, @vikunja_project_id, @channel_id, @enabled, @container_id, @label_ids, @status_buckets)`).run(p);
   return getProjectMap(Number(r.lastInsertRowid))!;
 }
 export function updateProjectMap(id: number, p: ProjectMapInput): VikunjaProjectMap {
   db.prepare(`UPDATE vikunja_projects SET key = @key, display_name = @display_name, vikunja_project_id = @vikunja_project_id,
-    channel_id = @channel_id, enabled = @enabled, container_id = @container_id, label_ids = @label_ids WHERE id = @id`).run({ ...p, id });
+    channel_id = @channel_id, enabled = @enabled, container_id = @container_id, label_ids = @label_ids,
+    status_buckets = @status_buckets WHERE id = @id`).run({ ...p, id });
   return getProjectMap(id)!;
 }
 export function deleteProjectMap(id: number): void {
@@ -434,7 +443,7 @@ export function setProjectGrants(projectMapId: number, grants: SubjectRef[]): vo
 
 // ---------- feature requests ----------
 
-export function createRequest(r: Omit<FeatureRequest, 'id' | 'done' | 'created_at' | 'bucket_id' | 'triage_message_id'>): FeatureRequest {
+export function createRequest(r: Omit<FeatureRequest, 'id' | 'done' | 'created_at' | 'bucket_id' | 'triage_message_id' | 'status'>): FeatureRequest {
   const res = db.prepare(`INSERT INTO feature_requests (project_map_id, vikunja_task_id, thread_id, requester_id, requester_name, title)
     VALUES (@project_map_id, @vikunja_task_id, @thread_id, @requester_id, @requester_name, @title)`).run(r);
   return db.prepare('SELECT * FROM feature_requests WHERE id = ?').get(Number(res.lastInsertRowid)) as FeatureRequest;
@@ -445,7 +454,8 @@ export function setRequestThread(id: number, threadId: string): void {
 export function getRequest(id: number): FeatureRequest | undefined {
   return db.prepare('SELECT * FROM feature_requests WHERE id = ?').get(id) as FeatureRequest | undefined;
 }
-export function setRequestTriage(id: number, patch: { bucket_id?: number; triage_message_id?: string }): void {
+export function setRequestTriage(id: number, patch: { bucket_id?: number; triage_message_id?: string; status?: RequestStatus | '' }): void {
+  if (patch.status !== undefined) db.prepare('UPDATE feature_requests SET status = ? WHERE id = ?').run(patch.status, id);
   if (patch.bucket_id !== undefined) db.prepare('UPDATE feature_requests SET bucket_id = ? WHERE id = ?').run(patch.bucket_id, id);
   if (patch.triage_message_id !== undefined) db.prepare('UPDATE feature_requests SET triage_message_id = ? WHERE id = ?').run(patch.triage_message_id, id);
 }
@@ -455,8 +465,9 @@ export function setRequestDone(id: number, done: boolean): void {
 export function getRequestByThread(threadId: string): FeatureRequest | undefined {
   return db.prepare('SELECT * FROM feature_requests WHERE thread_id = ?').get(threadId) as FeatureRequest | undefined;
 }
-export function listOpenSyncedRequests(): FeatureRequest[] {
-  return db.prepare(`SELECT * FROM feature_requests WHERE done = 0 AND thread_id != '' ORDER BY id`).all() as FeatureRequest[];
+/** Every request that still has a thread, open or closed (closed ones are checked for a reopen in Vikunja). */
+export function listSyncedRequests(): FeatureRequest[] {
+  return db.prepare(`SELECT * FROM feature_requests WHERE thread_id != '' ORDER BY id`).all() as FeatureRequest[];
 }
 export function listRequests(limit = 100): Array<FeatureRequest & { project_name: string }> {
   return db.prepare(`SELECT r.*, p.display_name AS project_name FROM feature_requests r

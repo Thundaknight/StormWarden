@@ -1,5 +1,5 @@
 import type {
-  AuditEntry, BotStatus, ContainerGrant, FeatureRequest, GuildMeta, HostContainer, ManagedContainer, Panel, PanelRender,
+  AuditEntry, BotStatus, ContainerGrant, FeatureRequest, GuildMeta, HostContainer, KanbanInfo, ManagedContainer, Panel, PanelRender,
   PanelSyncResult, ProjectMap, Run,
   RunSummary, Script, Settings, SubjectRef, User, VikunjaLabel, VikunjaProject,
 } from './types';
@@ -72,6 +72,7 @@ export const api = {
 
   testVikunja: () => request<{ ok: boolean; projectCount: number }>('GET', '/api/requests/vikunja/test'),
   vikunjaLabels: () => request<{ labels: VikunjaLabel[] }>('GET', '/api/requests/vikunja/labels'),
+  vikunjaBuckets: (projectId: number) => request<KanbanInfo>('GET', `/api/requests/vikunja/projects/${projectId}/buckets`),
   vikunjaProjects: () => request<{ projects: VikunjaProject[] }>('GET', '/api/requests/vikunja/projects'),
   listProjectMaps: () => request<{ projects: ProjectMap[] }>('GET', '/api/requests/projects'),
   createProjectMap: (data: Partial<ProjectMap>) => request<{ project: ProjectMap }>('POST', '/api/requests/projects', data),
@@ -79,7 +80,7 @@ export const api = {
   setProjectGrants: (id: number, grants: SubjectRef[]) => request('PUT', `/api/requests/projects/${id}/grants`, { grants }),
   deleteProjectMap: (id: number) => request('DELETE', `/api/requests/projects/${id}`),
   listRequests: () => request<{ requests: FeatureRequest[] }>('GET', '/api/requests'),
-  syncRequests: () => request<{ checked: number; posted: number; closed: number }>('POST', '/api/requests/sync'),
+  syncRequests: () => request<{ checked: number; posted: number; closed: number; reopened: number }>('POST', '/api/requests/sync'),
 
   listPanels: () => request<{ panels: Panel[]; checkMinutes: number }>('GET', '/api/panels'),
   getPanel: (id: number) => request<{ panel: Panel; render: PanelRender }>('GET', `/api/panels/${id}`),
