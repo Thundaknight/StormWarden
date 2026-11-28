@@ -1,6 +1,6 @@
 {
   "name": "stormwarden",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
   "description": "StormWarden - Discord-driven Docker manager for StormTower: role-gated container control, admin-defined script slash commands, and Vikunja feature requests",
   "workspaces": [

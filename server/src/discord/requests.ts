@@ -1,30 +1,72 @@
 import {
-  ActionRowBuilder, ChannelType, Client, EmbedBuilder, StringSelectMenuBuilder, ForumChannel, GuildMember, Message, NewsChannel, TextChannel, ThreadChannel,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, StringSelectMenuBuilder, ForumChannel,
+  GuildMember, Message, NewsChannel, TextChannel, ThreadChannel,
 } from 'discord.js';
 import { config } from '../config';
 import {
-  audit, createRequest, getProjectMap, getRequest, getRequestByThread, getSettings, isCommentSynced, listOpenSyncedRequests,
+  audit, createRequest, getProjectMap, getRequest, getRequestByThread, getSettings, isCommentSynced, listSyncedRequests,
   markCommentSynced, setRequestDone, setRequestThread, setRequestTriage,
 } from '../db';
-import type { FeatureRequest, VikunjaProjectMap } from '../types';
-import { htmlToText, textToHtml, escapeHtml, vikunja } from '../vikunja';
+import { REQUEST_STATUSES, type FeatureRequest, type RequestStatus, type VikunjaProjectMap } from '../types';
+import { htmlToText, textToHtml, escapeHtml, vikunja, type VikunjaView } from '../vikunja';
 
 const COLOR_REQUEST = 0x3aa8ff;
 const COLOR_VIKUNJA = 0x8f6bff;
 const COLOR_DONE = 0x3fc97c;
+const COLOR_NOT_POSSIBLE = 0xe5484d;
+const COLOR_REOPEN = 0xffd23f;
+
+export const STATUS_META: Record<RequestStatus, { label: string; emoji: string }> = {
+  todo: { label: 'To do', emoji: '📋' },
+  doing: { label: 'Doing', emoji: '🔨' },
+  done: { label: 'Done', emoji: '✅' },
+  not_possible: { label: 'Not Possible', emoji: '❌' },
+};
+const STATUS_EMOJIS = REQUEST_STATUSES.map((s) => STATUS_META[s].emoji);
+const isClosing = (s: RequestStatus | '') => s === 'done' || s === 'not_possible';
+
+export function isRequestStatus(v: unknown): v is RequestStatus {
+  return typeof v === 'string' && (REQUEST_STATUSES as string[]).includes(v);
+}
+
+type BucketMap = Partial<Record<RequestStatus, number>>;
+
+/** The project's status → bucket mapping, falling back to the view's default (To do) and done (Done) buckets. */
+function resolveBuckets(project: VikunjaProjectMap, view: VikunjaView | null): BucketMap {
+  let raw: Record<string, unknown> = {};
+  try { raw = JSON.parse(project.status_buckets || '{}') || {}; } catch { /* none */ }
+  const out: BucketMap = {};
+  for (const s of REQUEST_STATUSES) {
+    const id = Number(raw[s]);
+    if (id > 0) out[s] = id;
+  }
+  const used = new Set(Object.values(out));
+  if (!out.todo && view?.default_bucket_id && !used.has(view.default_bucket_id)) out.todo = view.default_bucket_id;
+  if (!out.done && view?.done_bucket_id && !used.has(view.done_bucket_id)) out.done = view.done_bucket_id;
+  return out;
+}
+
+function statusForBucket(map: BucketMap, bucketId: number): RequestStatus | '' {
+  return REQUEST_STATUSES.find((s) => map[s] === bucketId) || '';
+}
 
 /**
- * /request → Vikunja task + Discord thread, with two-way comment mirroring.
+ * /request → Vikunja task + Discord thread, with two-way comment mirroring and status tracking.
  *
  *  Discord → Vikunja: every non-bot message in a request thread becomes a task comment
  *    (needs the Message Content intent). The new comment's id is recorded so polling never echoes it back.
  *  Vikunja → Discord: a poll (default 60s) lists comments on each open request's task and posts any
- *    comment id we haven't seen. When the task is marked done, the thread gets a closing note and is archived.
+ *    comment id we haven't seen, and reads which Kanban column each task is in.
+ *  Status: the triage panel's To do / Doing / Done / Not Possible buttons move the task to the mapped column.
+ *    The request's starter post carries a matching reaction. Done / Not Possible close and archive the thread;
+ *    Reopen (or moving the task back to To do / Doing in Vikunja) opens it again.
  */
 class RequestSync {
   private client: Client | null = null;
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
+  /** Requests a button is changing right now; the poll leaves them alone. */
+  private busy = new Set<number>();
 
   isConfigured(): boolean {
     return vikunja.isConfigured();
@@ -111,21 +153,27 @@ class RequestSync {
     return thread;
   }
 
-  // ---------------------------------------------------------------- triage (Kanban bucket + labels)
+  // ---------------------------------------------------------------- triage (status, Kanban bucket, labels)
 
-  /** Posts the admin-only triage panel into a new request thread. */
+  /** Posts the admin-only triage panel into a new request thread and sets the first status reaction. */
   private async postTriage(requestId: number, thread: ThreadChannel): Promise<void> {
     const req = getRequest(requestId)!;
     const project = getProjectMap(req.project_map_id)!;
     const view = await vikunja.getKanbanView(project.vikunja_project_id).catch(() => null);
-    if (view?.default_bucket_id) setRequestTriage(requestId, { bucket_id: view.default_bucket_id });
+    if (view?.default_bucket_id) {
+      const status = statusForBucket(resolveBuckets(project, view), view.default_bucket_id);
+      setRequestTriage(requestId, { bucket_id: view.default_bucket_id, status });
+      await this.setReaction(thread, status);
+    }
     const panel = await this.renderTriage(requestId);
     const msg = await thread.send(panel);
     setRequestTriage(requestId, { triage_message_id: msg.id });
   }
 
   /** Builds the triage panel from live Vikunja state (bucket list, labels, the task's current labels). */
-  async renderTriage(requestId: number): Promise<{ embeds: EmbedBuilder[]; components: ActionRowBuilder<StringSelectMenuBuilder>[] }> {
+  async renderTriage(requestId: number): Promise<{
+    embeds: EmbedBuilder[]; components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+  }> {
     const req = getRequest(requestId);
     if (!req) throw new Error('Request not found');
     const project = getProjectMap(req.project_map_id);
@@ -142,17 +190,37 @@ class RequestSync {
     const labels = (allowed.length ? allLabels.filter((l) => allowed.includes(l.id)) : allLabels).slice(0, 25);
     const current = new Set((task.labels || []).map((l) => l.id));
     const bucketId = req.bucket_id || view?.default_bucket_id || 0;
+    const map = resolveBuckets(project, view);
+    const status = req.status;
 
     const embed = new EmbedBuilder()
-      .setColor(0xffd23f)
+      .setColor(req.done ? (status === 'not_possible' ? COLOR_NOT_POSSIBLE : COLOR_DONE) : 0xffd23f)
       .setTitle('🗂️ Triage')
-      .setDescription('StormWarden admins: pick a Kanban column and labels. Changes apply to the Vikunja task immediately.')
+      .setDescription(req.done
+        ? 'This request is closed. StormWarden admins can reopen it.'
+        : 'StormWarden admins: set the status, Kanban column and labels. Changes apply to the Vikunja task immediately.')
       .addFields(
+        { name: 'Status', value: status ? `${STATUS_META[status].emoji} ${STATUS_META[status].label}` : '—', inline: true },
         { name: 'Column', value: buckets.find((b) => b.id === bucketId)?.title || '—', inline: true },
         { name: 'Labels', value: (task.labels || []).map((l) => l.title).join(', ') || '—', inline: true },
       );
 
-    const rows: ActionRowBuilder<StringSelectMenuBuilder>[] = [];
+    const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
+    if (req.done) {
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`sw:tr:${req.id}`).setLabel('Reopen').setEmoji('🔄').setStyle(ButtonStyle.Success),
+      ));
+      return { embeds: [embed], components: rows };
+    }
+
+    // A status button only shows when its column is mapped and still exists in Vikunja.
+    const exists = (id?: number) => !!id && buckets.some((b) => b.id === id);
+    const buttons = REQUEST_STATUSES.filter((s) => exists(map[s])).map((s) =>
+      new ButtonBuilder().setCustomId(`sw:ts:${req.id}:${s}`).setLabel(STATUS_META[s].label).setEmoji(STATUS_META[s].emoji)
+        .setStyle(s === status ? ButtonStyle.Primary : s === 'not_possible' ? ButtonStyle.Danger : ButtonStyle.Secondary)
+        .setDisabled(s === status));
+    if (buttons.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons));
+
     if (buckets.length) {
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder().setCustomId(`sw:tb:${req.id}`).setPlaceholder('Kanban column…')
@@ -179,10 +247,22 @@ class RequestSync {
     if (!project) throw new Error('Request project was deleted');
 
     if (change.bucketId) {
+      // Picking a column mapped to a status behaves like that status button (Done / Not Possible close the thread).
       const view = await vikunja.getKanbanView(project.vikunja_project_id);
       if (!view) throw new Error('Project has no Kanban view');
-      await vikunja.moveToBucket(project.vikunja_project_id, view.id, change.bucketId, req.vikunja_task_id);
-      setRequestTriage(requestId, { bucket_id: change.bucketId });
+      const status = statusForBucket(resolveBuckets(project, view), change.bucketId);
+      if (status) {
+        await this.setStatus(requestId, status, actor);
+        return null; // setStatus already refreshed the panel
+      }
+      await this.withLock(requestId, async () => {
+        const task = await vikunja.getTask(req.vikunja_task_id);
+        if (task.done) await vikunja.setTaskDone(req.vikunja_task_id, false);
+        await vikunja.moveToBucket(project.vikunja_project_id, view.id, change.bucketId!, req.vikunja_task_id);
+        setRequestTriage(requestId, { bucket_id: change.bucketId, status: '' });
+        const thread = await this.fetchThread(req);
+        if (thread) await this.setReaction(thread, '');
+      });
       audit(actor, 'discord', 'request.triage.column', req.title, `bucket ${change.bucketId}`);
     }
     if (change.labelIds) {
@@ -198,6 +278,124 @@ class RequestSync {
       audit(actor, 'discord', 'request.triage.labels', req.title, [...want].join(','));
     }
     return this.renderTriage(requestId);
+  }
+
+  isBusy(requestId: number): boolean {
+    return this.busy.has(requestId);
+  }
+
+  private async withLock<T>(requestId: number, fn: () => Promise<T>): Promise<T> {
+    if (this.busy.has(requestId)) throw new Error('This request is already being updated — try again in a moment.');
+    this.busy.add(requestId);
+    try { return await fn(); } finally { this.busy.delete(requestId); }
+  }
+
+  /**
+   * Status button / modal / Reopen: moves the Vikunja task to the status's column, fixes its done flag
+   * (only Done marks it done), then updates the reaction, panel and thread. Used from Discord only.
+   */
+  async setStatus(requestId: number, status: RequestStatus, actor: string, note = ''): Promise<void> {
+    await this.withLock(requestId, async () => {
+      const req = getRequest(requestId);
+      if (!req) throw new Error('Request not found');
+      const project = getProjectMap(req.project_map_id);
+      if (!project) throw new Error('Request project was deleted');
+      const view = await vikunja.getKanbanView(project.vikunja_project_id);
+      const bucketId = resolveBuckets(project, view)[status];
+      if (!view || !bucketId) throw new Error(`No Vikunja column is mapped to "${STATUS_META[status].label}" for this project.`);
+
+      // Un-done first: un-marking a task can move it to the default column, so the explicit move comes after.
+      if (status !== 'done') await vikunja.setTaskDone(req.vikunja_task_id, false);
+      await vikunja.moveToBucket(project.vikunja_project_id, view.id, bucketId, req.vikunja_task_id);
+      if (status === 'done') await vikunja.setTaskDone(req.vikunja_task_id, true);
+
+      setRequestTriage(requestId, { bucket_id: bucketId });
+      audit(actor, 'discord', 'request.status', req.title, status + (note ? `: ${note.slice(0, 200)}` : ''));
+      await this.applyStatus(req, project, status, { actor, note, fromVikunja: false });
+    });
+  }
+
+  /** Discord-side effects of a status change: reaction, closing / reopening the thread, panel refresh. */
+  private async applyStatus(
+    req: FeatureRequest, project: VikunjaProjectMap, status: RequestStatus | '',
+    opts: { actor: string; note?: string; fromVikunja: boolean },
+  ): Promise<void> {
+    setRequestTriage(req.id, { status });
+    const thread = await this.fetchThread(req);
+    if (!thread) return;
+    const closing = isClosing(status);
+    const reopening = !!req.done && !closing;
+
+    if (reopening) setRequestDone(req.id, false);
+    if (thread.archived && !closing) await thread.setArchived(false).catch(() => {});
+    await this.setReaction(thread, status);
+
+    if (closing && !req.done) {
+      setRequestDone(req.id, true);
+      const note = (opts.note || '').trim();
+      if (note && !opts.fromVikunja) {
+        // Record the note on the task too, so it isn't only in Discord. Marked synced so it never echoes back.
+        const html = `<p><strong>${escapeHtml(opts.actor)}</strong> (Discord) marked this <strong>${STATUS_META[status as RequestStatus].label}</strong>:</p>`
+          + textToHtml(note);
+        await vikunja.addComment(req.vikunja_task_id, html)
+          .then((c) => markCommentSynced(c.id, req.id, '', 'to_vikunja'))
+          .catch((err) => console.warn('[requests] closing note → Vikunja failed:', err?.message || err));
+      }
+      await this.refreshPanel(req.id, thread);
+      const notPossible = status === 'not_possible';
+      const by = opts.fromVikunja ? 'in Vikunja' : `by ${opts.actor}`;
+      const embed = new EmbedBuilder()
+        .setColor(notPossible ? COLOR_NOT_POSSIBLE : COLOR_DONE)
+        .setDescription(notPossible
+          ? `❌ Marked **Not Possible** ${by} (${project.display_name}). Sorry <@${req.requester_id}>.`
+          : `✅ Marked **Done** ${by} (${project.display_name}). Thanks <@${req.requester_id}>!`);
+      if (note) embed.addFields({ name: notPossible ? 'Reason' : 'Note', value: note.slice(0, 1024) });
+      await thread.send({ embeds: [embed], allowedMentions: { users: [req.requester_id] } }).catch(() => {});
+      await thread.setArchived(true).catch(() => {});
+      return;
+    }
+
+    if (reopening) {
+      const where = status ? ` (${STATUS_META[status].label})` : '';
+      await thread.send({
+        embeds: [new EmbedBuilder().setColor(COLOR_REOPEN)
+          .setDescription(`🔄 Reopened ${opts.fromVikunja ? 'in Vikunja' : `by ${opts.actor}`}${where}.`)],
+        allowedMentions: { parse: [] },
+      }).catch(() => {});
+    }
+    await this.refreshPanel(req.id, thread);
+  }
+
+  private async fetchThread(req: FeatureRequest): Promise<ThreadChannel | null> {
+    if (!this.client || !req.thread_id) return null;
+    const ch = await this.client.channels.fetch(req.thread_id).catch((err) => {
+      if (err?.code === 10003) setRequestThread(req.id, ''); // thread deleted; stop tracking it
+      return null;
+    });
+    return ch && ch.isThread() ? ch : null;
+  }
+
+  /** Re-renders the triage panel message in place (no-op if it was deleted). */
+  private async refreshPanel(requestId: number, thread: ThreadChannel): Promise<void> {
+    const req = getRequest(requestId);
+    if (!req?.triage_message_id) return;
+    const msg = await thread.messages.fetch(req.triage_message_id).catch(() => null);
+    if (!msg) return;
+    await msg.edit(await this.renderTriage(requestId)).catch((err) =>
+      console.warn('[requests] triage panel refresh failed:', err?.message || err));
+  }
+
+  /** Puts exactly one status reaction (or none) on the request's starter post; other people's reactions stay. */
+  private async setReaction(thread: ThreadChannel, status: RequestStatus | ''): Promise<void> {
+    const starter = await thread.fetchStarterMessage().catch(() => null);
+    if (!starter) return;
+    const want = status ? STATUS_META[status].emoji : '';
+    for (const emoji of STATUS_EMOJIS) {
+      if (emoji === want) continue;
+      const r = starter.reactions.cache.get(emoji);
+      if (r?.me) await r.users.remove(this.client!.user!.id).catch(() => {});
+    }
+    if (want && !starter.reactions.cache.get(want)?.me) await starter.react(want).catch(() => {});
   }
 
   /** Discord → Vikunja. */
@@ -224,20 +422,53 @@ class RequestSync {
     }
   }
 
-  /** Vikunja → Discord. Exposed so the web UI can trigger a sync on demand. */
-  async poll(): Promise<{ checked: number; posted: number; closed: number }> {
-    const stats = { checked: 0, posted: 0, closed: 0 };
+  /**
+   * Vikunja → Discord. Exposed so the web UI can trigger a sync on demand.
+   *  Open requests: new comments, the current column (→ status), done flag (→ close).
+   *  Closed requests: only the column, so moving a task back to To do / Doing in Vikunja reopens it.
+   */
+  async poll(): Promise<{ checked: number; posted: number; closed: number; reopened: number }> {
+    const stats = { checked: 0, posted: 0, closed: 0, reopened: 0 };
     if (this.polling || !this.client?.isReady() || !vikunja.isConfigured()) return stats;
     this.polling = true;
     try {
-      for (const req of listOpenSyncedRequests()) {
+      // One Kanban lookup per project per poll.
+      const boards = new Map<number, { map: BucketMap; taskBuckets: Map<number, number> } | null>();
+      const board = async (project: VikunjaProjectMap) => {
+        if (!boards.has(project.id)) {
+          try {
+            const view = await vikunja.getKanbanView(project.vikunja_project_id);
+            boards.set(project.id, view
+              ? { map: resolveBuckets(project, view), taskBuckets: await vikunja.taskBuckets(project.vikunja_project_id, view.id) }
+              : null);
+          } catch (err: any) {
+            console.warn(`[requests] reading Kanban for ${project.display_name} failed:`, err?.message || err);
+            boards.set(project.id, null);
+          }
+        }
+        return boards.get(project.id)!;
+      };
+
+      for (const req of listSyncedRequests()) {
+        if (this.busy.has(req.id)) continue;
+        const project = getProjectMap(req.project_map_id);
+        if (!project) continue;
+        const b = await board(project);
+        const bucketId = b?.taskBuckets.get(req.vikunja_task_id);
+
+        if (req.done) {
+          if (bucketId === undefined || !b) continue;
+          const status = statusForBucket(b.map, bucketId);
+          if (status !== 'todo' && status !== 'doing') continue;
+          setRequestTriage(req.id, { bucket_id: bucketId });
+          await this.applyStatus(req, project, status, { actor: 'Vikunja', fromVikunja: true });
+          stats.reopened++;
+          continue;
+        }
+
         stats.checked++;
-        const thread = await this.client.channels.fetch(req.thread_id).catch((err) => {
-          // Unknown Channel → thread was deleted; stop tracking it
-          if (err?.code === 10003) setRequestThread(req.id, '');
-          return null;
-        });
-        if (!thread || !thread.isThread()) continue;
+        const thread = await this.fetchThread(req);
+        if (!thread) continue;
 
         let comments;
         try {
@@ -263,16 +494,17 @@ class RequestSync {
         }
 
         const task = await vikunja.getTask(req.vikunja_task_id).catch(() => null);
-        if (task?.done) {
-          setRequestDone(req.id, true);
-          const project = getProjectMap(req.project_map_id);
-          await thread.send({
-            embeds: [new EmbedBuilder().setColor(COLOR_DONE)
-              .setDescription(`✅ Marked **done** in Vikunja${project ? ` (${project.display_name})` : ''}. Thanks <@${req.requester_id}>!`)],
-            allowedMentions: { users: [req.requester_id] },
-          }).catch(() => {});
-          await thread.setArchived(true).catch(() => {});
-          stats.closed++;
+        if (!task) continue;
+        // Unknown column (task not in the capped listing) keeps the stored status.
+        let status: RequestStatus | '' = bucketId !== undefined && b ? statusForBucket(b.map, bucketId) : req.status;
+        if (task.done) status = 'done';
+        const moved = bucketId !== undefined && bucketId !== req.bucket_id;
+        if (moved) setRequestTriage(req.id, { bucket_id: bucketId });
+        if (status !== req.status || isClosing(status)) {
+          await this.applyStatus(req, project, status, { actor: 'Vikunja', fromVikunja: true });
+          if (isClosing(status)) stats.closed++;
+        } else if (moved) {
+          await this.refreshPanel(req.id, thread); // moved between unmapped columns: just show the new column
         }
       }
     } finally {

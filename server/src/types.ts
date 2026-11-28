@@ -94,7 +94,12 @@ export interface VikunjaProjectMap {
   container_id: number | null;
   /** JSON number[] — labels offered in the triage dropdown (empty = all, first 25) */
   label_ids: string;
+  /** JSON Partial<Record<RequestStatus, number>> — Vikunja bucket id behind each status button */
+  status_buckets: string;
 }
+
+export type RequestStatus = 'todo' | 'doing' | 'done' | 'not_possible';
+export const REQUEST_STATUSES: RequestStatus[] = ['todo', 'doing', 'done', 'not_possible'];
 
 export interface FeatureRequest {
   id: number;
@@ -107,6 +112,8 @@ export interface FeatureRequest {
   done: number;
   bucket_id: number;
   triage_message_id: string;
+  /** '' = unknown, or the task sits in a column that isn't mapped to a status */
+  status: RequestStatus | '';
   created_at: string;
 }
 

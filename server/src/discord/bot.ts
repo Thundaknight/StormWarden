@@ -16,7 +16,7 @@ import { isScriptRunning, parseOptions, RESERVED_COMMANDS, runScript, type RunRe
 import type { Script, SubjectRef } from '../types';
 import { canContainer, canRequest, canRunScript, containersFor, isWardenAdmin, projectsFor } from './perms';
 import { panelSync } from './panels';
-import { requestSync } from './requests';
+import { isRequestStatus, requestSync, STATUS_META } from './requests';
 
 const STATE_EMOJI: Record<ContainerState, string> = {
   running: '🟢', paused: '🟡', restarting: '🔄', exited: '🔴', created: '⚪', dead: '💀', removing: '🗑️', not_found: '❓',
@@ -546,6 +546,7 @@ class DiscordBot {
   private async handleButton(i: ButtonInteraction): Promise<void> {
     const [ns, kind, a, b] = i.customId.split(':');
     if (ns !== 'sw') return;
+    if (kind === 'ts' || kind === 'tr') return this.handleStatusButton(i, parseInt(a, 10), kind === 'tr' ? 'todo' : b);
     // Confirmation buttons belong to whoever ran the command.
     const owner = kind === 'cancel' ? a : b;
     if (owner && owner !== i.user.id) return void i.reply({ content: 'That button isn\'t yours.', ephemeral: true });
@@ -595,7 +596,37 @@ class DiscordBot {
       const view = await requestSync.applyTriage(parseInt(reqId, 10), kind === 'tb'
         ? { bucketId: parseInt(i.values[0], 10) }
         : { labelIds: i.values.map((v) => parseInt(v, 10)) }, member.user.username);
-      await i.editReply(view);
+      if (view) await i.editReply(view); // null = a status change, which already edited the panel
+    } catch (err: any) {
+      await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
+    }
+  }
+
+  /**
+   * Status buttons (sw:ts:<request>:<status>) and Reopen (sw:tr:<request>). Done / Not Possible first ask
+   * for an optional note in a modal (sw:tc:<request>:<status>); the others apply straight away.
+   */
+  private async handleStatusButton(i: ButtonInteraction, requestId: number, status: string | undefined): Promise<void> {
+    const member = await this.member(i);
+    if (!member || !isWardenAdmin(member)) {
+      return void i.reply({ content: '🚫 Only StormWarden admins can triage requests.', ephemeral: true });
+    }
+    if (!requestId || !isRequestStatus(status)) return void i.reply({ content: 'That button is out of date.', ephemeral: true });
+    if (requestSync.isBusy(requestId)) return void i.reply({ content: 'This request is already being updated — try again in a moment.', ephemeral: true });
+
+    if (status === 'done' || status === 'not_possible') {
+      const modal = new ModalBuilder().setCustomId(`sw:tc:${requestId}:${status}`)
+        .setTitle(`Mark as ${STATUS_META[status].label}`);
+      modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder().setCustomId('note').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)
+          .setLabel(status === 'done' ? 'Note (optional)' : 'Why isn\'t it possible? (optional)')
+          .setPlaceholder(status === 'done' ? 'e.g. Shipped in v1.4 — run /updatefrostgate' : 'Shown in the thread and added to the Vikunja task'),
+      ));
+      return void i.showModal(modal);
+    }
+    await i.deferUpdate();
+    try {
+      await requestSync.setStatus(requestId, status, member.user.username);
     } catch (err: any) {
       await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
     }
@@ -624,7 +655,8 @@ class DiscordBot {
   }
 
   private async handleModal(i: ModalSubmitInteraction): Promise<void> {
-    const [ns, kind, a] = i.customId.split(':');
+    const [ns, kind, a, b] = i.customId.split(':');
+    if (ns === 'sw' && kind === 'tc') return this.handleCloseModal(i, parseInt(a, 10), b);
     if (ns !== 'sw' || kind !== 'req') return;
     const member = await this.member(i);
     const project = getProjectMap(parseInt(a, 10));
@@ -643,6 +675,21 @@ class DiscordBot {
       });
     } catch (err: any) {
       await i.editReply({ content: `❌ Could not create the request: ${err?.message || err}` });
+    }
+  }
+
+  /** Submit of the Done / Not Possible note modal. */
+  private async handleCloseModal(i: ModalSubmitInteraction, requestId: number, status: string | undefined): Promise<void> {
+    const member = await this.member(i);
+    if (!member || !isWardenAdmin(member)) {
+      return void i.reply({ content: '🚫 Only StormWarden admins can triage requests.', ephemeral: true });
+    }
+    if (!requestId || (status !== 'done' && status !== 'not_possible')) return void i.reply({ content: 'That form is out of date.', ephemeral: true });
+    if (i.isFromMessage()) await i.deferUpdate(); else await i.deferReply({ ephemeral: true });
+    try {
+      await requestSync.setStatus(requestId, status, member.user.username, i.fields.getTextInputValue('note').trim());
+    } catch (err: any) {
+      await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
     }
   }
 

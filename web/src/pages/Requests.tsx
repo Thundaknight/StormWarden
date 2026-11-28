@@ -2,9 +2,32 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import GrantEditor from '../components/GrantEditor';
 import Modal from '../components/Modal';
-import type { FeatureRequest, ManagedContainer, ProjectMap, Settings, SubjectRef, VikunjaLabel, VikunjaProject } from '../types';
+import type {
+  FeatureRequest, KanbanInfo, ManagedContainer, ProjectMap, RequestStatus, Settings, SubjectRef, VikunjaLabel, VikunjaProject,
+} from '../types';
 import { useGuildMeta } from '../useGuildMeta';
 import { fmtTime } from '../format';
+
+const STATUSES: Array<{ key: RequestStatus; label: string; emoji: string; match: RegExp }> = [
+  { key: 'todo', label: 'To do', emoji: '📋', match: /^to[\s-]?do$|^backlog$|^open$/i },
+  { key: 'doing', label: 'Doing', emoji: '🔨', match: /^doing$|in[\s-]?progress|^working/i },
+  { key: 'done', label: 'Done', emoji: '✅', match: /^done$|^complete/i },
+  { key: 'not_possible', label: 'Not Possible', emoji: '❌', match: /not[\s-]?possible|won'?t|rejected|declined/i },
+];
+
+/** Fills unset statuses from column names (and the view's default / done columns), never reusing a column. */
+function prefillStatusBuckets(current: ProjectMap['status_buckets'], k: KanbanInfo): ProjectMap['status_buckets'] {
+  const out = { ...current };
+  const used = new Set(Object.values(out));
+  for (const s of STATUSES) {
+    if (out[s.key]) continue;
+    let id = k.buckets.find((b) => s.match.test(b.title.trim()) && !used.has(b.id))?.id;
+    if (!id && s.key === 'todo' && k.view?.default_bucket_id && !used.has(k.view.default_bucket_id)) id = k.view.default_bucket_id;
+    if (!id && s.key === 'done' && k.view?.done_bucket_id && !used.has(k.view.done_bucket_id)) id = k.view.done_bucket_id;
+    if (id) { out[s.key] = id; used.add(id); }
+  }
+  return out;
+}
 
 export default function Requests() {
   const { meta } = useGuildMeta();
@@ -44,7 +67,7 @@ export default function Requests() {
   const syncNow = async () => {
     try {
       const r = await api.syncRequests();
-      setMsg({ kind: 'ok', text: `Checked ${r.checked} open requests: ${r.posted} comments posted to Discord, ${r.closed} closed.` });
+      setMsg({ kind: 'ok', text: `Checked ${r.checked} open requests: ${r.posted} comments posted to Discord, ${r.closed} closed, ${r.reopened} reopened.` });
       load();
     } catch (e: any) { setMsg({ kind: 'error', text: e.message }); }
   };
@@ -68,7 +91,7 @@ export default function Requests() {
           <label>Vikunja URL<input value={url} placeholder="https://projects.stormconnect.ca" onChange={(e) => setUrl(e.target.value)} /></label>
           <label>API token
             <input type="password" value={token} placeholder={settings?.vikunja_token_set ? '•••••• (saved — leave blank to keep)' : 'tk_…'} onChange={(e) => setToken(e.target.value)} />
-            <span className="hint">Vikunja → Settings → API Tokens. Needs Projects (read), Tasks (create/read), Task Comments (create/read).</span>
+            <span className="hint">Vikunja → Settings → API Tokens. See the README for the permission list (Tasks update and Project buckets update are needed for status buttons).</span>
           </label>
         </div>
         <label className="checkbox-label"><input type="checkbox" checked={sync} onChange={(e) => setSync(e.target.checked)} /> Two-way thread ↔ comment sync (requires the bot's Message Content intent)</label>
@@ -78,7 +101,7 @@ export default function Requests() {
       <div className="card">
         <div className="card-head-row">
           <h2 style={{ margin: 0 }}>Request projects</h2>
-          <button className="btn btn-primary btn-small" onClick={() => setEditing({ key: '', display_name: '', vikunja_project_id: 0, channel_id: '', enabled: 1, grants: [], container_id: null, label_ids: [] })}>+ Add project</button>
+          <button className="btn btn-primary btn-small" onClick={() => setEditing({ key: '', display_name: '', vikunja_project_id: 0, channel_id: '', enabled: 1, grants: [], container_id: null, label_ids: [], status_buckets: {} })}>+ Add project</button>
         </div>
         {maps.length === 0 ? <p className="muted">No projects yet. Give each container its own request project, linked to a Vikunja project.</p> : (
           <table className="table">
@@ -110,7 +133,12 @@ export default function Requests() {
                   <td>{r.task_url ? <a href={r.task_url} target="_blank" rel="noreferrer">{r.title}</a> : r.title}</td>
                   <td>{r.project_name}</td>
                   <td>{r.requester_name}</td>
-                  <td>{r.done ? <span className="pill-ok">done</span> : r.thread_id ? 'open · syncing' : 'open · no thread'}</td>
+                  <td>{(() => {
+                    const st = STATUSES.find((x) => x.key === r.status);
+                    const label = st ? `${st.emoji} ${st.label}` : r.done ? 'closed' : 'open';
+                    return r.done ? <span className={r.status === 'not_possible' ? '' : 'pill-ok'}>{label}</span>
+                      : `${label} · ${r.thread_id ? 'syncing' : 'no thread'}`;
+                  })()}</td>
                   <td className="muted">{fmtTime(r.created_at)}</td>
                 </tr>
               ))}
@@ -138,7 +166,21 @@ function ProjectModal({ initial, vprojects, meta, containers, labels, takenConta
   const [p, setP] = useState({ ...initial });
   const [grants, setGrants] = useState<SubjectRef[]>(initial.grants || []);
   const [error, setError] = useState('');
+  const [kanban, setKanban] = useState<KanbanInfo | null>(null);
   const set = (k: keyof ProjectMap, v: unknown) => setP((x) => ({ ...x, [k]: v }));
+
+  // Load the chosen Vikunja project's Kanban columns and pre-fill any unmapped status from their names.
+  useEffect(() => {
+    setKanban(null);
+    if (!p.vikunja_project_id) return;
+    let live = true;
+    api.vikunjaBuckets(p.vikunja_project_id).then((k) => {
+      if (!live) return;
+      setKanban(k);
+      setP((x) => ({ ...x, status_buckets: prefillStatusBuckets(x.status_buckets || {}, k) }));
+    }).catch(() => live && setKanban({ view: null, buckets: [] }));
+    return () => { live = false; };
+  }, [p.vikunja_project_id]);
 
   const save = async () => {
     try {
@@ -175,6 +217,7 @@ function ProjectModal({ initial, vprojects, meta, containers, labels, takenConta
           <select value={p.vikunja_project_id || ''} onChange={(e) => {
             const v = vprojects.find((x) => x.id === parseInt(e.target.value, 10));
             set('vikunja_project_id', v?.id || 0);
+            set('status_buckets', {}); // columns belong to the old project
             if (v && !p.display_name) {
               set('display_name', v.title);
               if (!p.key) set('key', v.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24));
@@ -195,6 +238,39 @@ function ProjectModal({ initial, vprojects, meta, containers, labels, takenConta
         </label>
       </div>
       <label className="checkbox-label"><input type="checkbox" checked={!!p.enabled} onChange={(e) => set('enabled', e.target.checked ? 1 : 0)} /> Enabled</label>
+      <h2>Status buttons</h2>
+      <p className="hint" style={{ marginTop: -6, marginBottom: 10 }}>
+        The Kanban column each triage button moves the task to. Done and Not Possible close the thread (with an optional note);
+        only Done marks the task done in Vikunja. A status with no column has no button.
+      </p>
+      {!p.vikunja_project_id ? <p className="muted">Pick a Vikunja project first.</p>
+        : !kanban ? <p className="muted">Loading columns…</p>
+        : !kanban.view ? <p className="muted">This Vikunja project has no Kanban view.</p> : (
+          <div className="form-grid" style={{ marginBottom: 14 }}>
+            {STATUSES.map((s) => {
+              const val = p.status_buckets?.[s.key] || 0;
+              const takenBy = (id: number) => STATUSES.find((o) => o.key !== s.key && p.status_buckets?.[o.key] === id);
+              return (
+                <label key={s.key}>{s.emoji} {s.label}
+                  <select value={val || ''} onChange={(e) => {
+                    const next = { ...(p.status_buckets || {}) };
+                    const id = parseInt(e.target.value, 10);
+                    if (id) next[s.key] = id; else delete next[s.key];
+                    set('status_buckets', next);
+                  }}>
+                    <option value="">— no button —</option>
+                    {kanban.buckets.map((b) => (
+                      <option key={b.id} value={b.id} disabled={!!takenBy(b.id)}>
+                        {b.title}{takenBy(b.id) ? ` (used by ${takenBy(b.id)!.label})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {val > 0 && !kanban.buckets.some((b) => b.id === val) && <span className="hint">That column no longer exists in Vikunja.</span>}
+                </label>
+              );
+            })}
+          </div>
+        )}
       <h2>Triage labels</h2>
       <p className="hint" style={{ marginTop: -6, marginBottom: 10 }}>
         Labels offered in the thread's triage dropdown (max 25). None selected = all labels the StormWarden Vikunja user can see (first 25).

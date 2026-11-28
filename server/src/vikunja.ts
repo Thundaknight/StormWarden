@@ -167,6 +167,33 @@ export const vikunja = {
     return call('GET', `/tasks/${taskId}`);
   },
 
+  /**
+   * Sets a task's done flag. v1's update replaces the whole task, so the current task is sent back with
+   * only `done` changed. `bucket_id` is dropped so the update never moves the task (an explicit
+   * moveToBucket call does that).
+   */
+  async setTaskDone(taskId: number, done: boolean): Promise<void> {
+    const task = await call('GET', `/tasks/${taskId}`);
+    if (!!task?.done === done) return;
+    const { bucket_id: _b, buckets: _bs, ...rest } = task || {};
+    await call('UPDATE', `/tasks/${taskId}`, { ...rest, done });
+  },
+
+  /**
+   * task id → bucket id for a Kanban view. The view's task listing returns buckets with their tasks
+   * embedded; Vikunja caps tasks per bucket (per_page), so a task missing from the map means "unknown",
+   * not "not in a bucket".
+   */
+  async taskBuckets(projectId: number, viewId: number): Promise<Map<number, number>> {
+    const data = await call('GET', `/projects/${projectId}/views/${viewId}/tasks?per_page=50`);
+    const map = new Map<number, number>();
+    for (const b of unwrapList<any>(data)) {
+      if (!b || typeof b.id !== 'number' || !Array.isArray(b.tasks)) continue;
+      for (const t of b.tasks) if (typeof t?.id === 'number') map.set(t.id, b.id);
+    }
+    return map;
+  },
+
   async listComments(taskId: number): Promise<VikunjaComment[]> {
     return unwrapList<VikunjaComment>(await call('GET', `/tasks/${taskId}/comments`));
   },

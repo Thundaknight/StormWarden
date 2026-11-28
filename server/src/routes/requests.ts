@@ -6,6 +6,7 @@ import {
 } from '../db';
 import { discordBot } from '../discord/bot';
 import { requestSync } from '../discord/requests';
+import { REQUEST_STATUSES } from '../types';
 import { vikunja } from '../vikunja';
 import { asyncRoute } from './helpers';
 
@@ -31,11 +32,18 @@ function parse(body: any, existingId?: number): { input?: ProjectMapInput; error
   }
   const labelIds = (Array.isArray(body?.label_ids) ? body.label_ids : []).map((x: unknown) => parseInt(String(x), 10)).filter((x: number) => x > 0);
   if (labelIds.length > 25) return { error: 'Pick at most 25 triage labels (Discord dropdown limit)' };
+  const statusBuckets: Record<string, number> = {};
+  for (const s of REQUEST_STATUSES) {
+    const id = parseInt(String(body?.status_buckets?.[s] ?? ''), 10);
+    if (id > 0) statusBuckets[s] = id;
+  }
+  const ids = Object.values(statusBuckets);
+  if (new Set(ids).size !== ids.length) return { error: 'Each status needs its own Kanban column' };
   return {
     input: {
       key, display_name: String(body?.display_name || key).slice(0, 80), vikunja_project_id: pid,
       channel_id: channel, enabled: body?.enabled === false || body?.enabled === 0 ? 0 : 1,
-      container_id: containerId, label_ids: JSON.stringify(labelIds),
+      container_id: containerId, label_ids: JSON.stringify(labelIds), status_buckets: JSON.stringify(statusBuckets),
     },
   };
 }
@@ -53,11 +61,22 @@ router.get('/vikunja/labels', asyncRoute(async (_req, res) => {
   res.json({ labels: await vikunja.listLabels() });
 }));
 
+/** The project's Kanban view (null if none) and its columns, for the status → column pickers. */
+router.get('/vikunja/projects/:id/buckets', asyncRoute(async (req, res) => {
+  const pid = parseInt(req.params.id, 10);
+  const view = pid ? await vikunja.getKanbanView(pid) : null;
+  const buckets = view ? await vikunja.listBuckets(pid, view.id) : [];
+  res.json({
+    view: view ? { id: view.id, default_bucket_id: view.default_bucket_id || 0, done_bucket_id: view.done_bucket_id || 0 } : null,
+    buckets: buckets.map((b) => ({ id: b.id, title: b.title })),
+  });
+}));
+
 router.get('/projects', (_req, res) => {
   const grants = listProjectGrants();
   res.json({
     projects: listProjectMaps().map((p) => ({
-      ...p, label_ids: JSON.parse(p.label_ids || '[]'), grants: grants.filter((g) => g.project_map_id === p.id),
+      ...p, label_ids: JSON.parse(p.label_ids || '[]'), status_buckets: JSON.parse(p.status_buckets || '{}'), grants: grants.filter((g) => g.project_map_id === p.id),
     })),
   });
 });

@@ -51,13 +51,16 @@ export interface GuildMeta {
 
 export interface ProjectMap {
   id: number; key: string; display_name: string; vikunja_project_id: number; channel_id: string; enabled: number; grants: SubjectRef[];
-  container_id: number | null; label_ids: number[];
+  container_id: number | null; label_ids: number[]; status_buckets: Partial<Record<RequestStatus, number>>;
 }
+export type RequestStatus = 'todo' | 'doing' | 'done' | 'not_possible';
+export interface VikunjaBucket { id: number; title: string }
+export interface KanbanInfo { view: { id: number; default_bucket_id: number; done_bucket_id: number } | null; buckets: VikunjaBucket[] }
 export interface VikunjaLabel { id: number; title: string; hex_color?: string }
 export interface VikunjaProject { id: number; title: string }
 export interface FeatureRequest {
   id: number; project_name: string; vikunja_task_id: number; thread_id: string; requester_name: string; title: string;
-  done: number; created_at: string; task_url: string;
+  done: number; status: RequestStatus | ''; created_at: string; task_url: string;
 }
 export interface AuditEntry { id: number; at: string; actor: string; source: string; action: string; target: string; detail: string }
 

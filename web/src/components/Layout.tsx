@@ -23,7 +23,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </nav>
         <div className="sidebar-footer">
           <div className="user-chip">
-            <span className="user-name">{user?.username}</span>
+            <span className="user-name" title={user?.username}>{user?.username}</span>
             <span className="role-badge role-admin">admin</span>
           </div>
           <button className="btn btn-ghost" onClick={logout}>Sign out</button>
