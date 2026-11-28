@@ -110,6 +110,36 @@ export interface FeatureRequest {
   created_at: string;
 }
 
+export type PanelSource = 'manual' | 'url';
+
+/** A Discord embed message (or several) kept in sync with markdown, typed in or fetched from a URL. */
+export interface Panel {
+  id: number;
+  name: string;
+  channel_id: string;
+  source: PanelSource;
+  /** URL as entered (github.com blob link or raw link); empty for manual panels. */
+  source_url: string;
+  /** Manual markdown, or the last successfully fetched file for URL panels. */
+  content: string;
+  color: number;
+  footer: string;
+  enabled: number;
+  etag: string;
+  /** Hash of what is currently posted (channel + rendered embeds); unchanged → no edit. */
+  posted_hash: string;
+  posted_channel_id: string;
+  /** JSON string[] of Discord message ids, in order. */
+  message_ids: string;
+  content_updated_at: string | null;
+  last_checked_at: string | null;
+  last_posted_at: string | null;
+  last_error: string;
+  fail_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AuditEntry {
   id: number;
   at: string;

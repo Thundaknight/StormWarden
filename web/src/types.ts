@@ -60,3 +60,15 @@ export interface FeatureRequest {
   done: number; created_at: string; task_url: string;
 }
 export interface AuditEntry { id: number; at: string; actor: string; source: string; action: string; target: string; detail: string }
+
+export interface PanelEmbed {
+  title?: string; url?: string; description?: string; color: number; footer?: { text: string }; timestamp?: string;
+}
+export interface PanelRender { messages: PanelEmbed[][]; warnings: string[]; error?: string; chars: number }
+export interface Panel {
+  id: number; name: string; channel_id: string; source: 'manual' | 'url'; source_url: string; content?: string;
+  color: number; footer: string; enabled: number; view_url: string; message_count: number; posted: boolean; jump_url: string;
+  posted_channel_id: string; content_updated_at: string | null; last_checked_at: string | null; last_posted_at: string | null;
+  last_error: string; fail_count: number; created_at: string; updated_at: string;
+}
+export interface PanelSyncResult { ok: boolean; posted: boolean; error: string }

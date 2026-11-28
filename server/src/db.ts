@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { config } from './config';
 import type {
-  AuditEntry, ContainerGrant, FeatureRequest, ManagedContainer, RunStatus, Script, ScriptRun, SubjectRef,
+  AuditEntry, ContainerGrant, FeatureRequest, ManagedContainer, Panel, RunStatus, Script, ScriptRun, SubjectRef,
   SubjectType, User, VikunjaProjectMap,
 } from './types';
 
@@ -123,6 +123,29 @@ export function initDb(): void {
       request_id INTEGER NOT NULL REFERENCES feature_requests(id) ON DELETE CASCADE,
       discord_message_id TEXT NOT NULL DEFAULT '',
       direction TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS panels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      source_url TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      color INTEGER NOT NULL DEFAULT 3844351,
+      footer TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      etag TEXT NOT NULL DEFAULT '',
+      posted_hash TEXT NOT NULL DEFAULT '',
+      posted_channel_id TEXT NOT NULL DEFAULT '',
+      message_ids TEXT NOT NULL DEFAULT '[]',
+      content_updated_at TEXT,
+      last_checked_at TEXT,
+      last_posted_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      fail_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS audit_log (
@@ -445,6 +468,48 @@ export function isCommentSynced(commentId: number): boolean {
 export function markCommentSynced(commentId: number, requestId: number, discordMessageId: string, direction: 'to_discord' | 'to_vikunja'): void {
   db.prepare(`INSERT OR IGNORE INTO synced_comments (vikunja_comment_id, request_id, discord_message_id, direction)
     VALUES (?, ?, ?, ?)`).run(commentId, requestId, discordMessageId, direction);
+}
+
+// ---------- panels ----------
+
+export function listPanels(): Panel[] {
+  return db.prepare('SELECT * FROM panels ORDER BY name COLLATE NOCASE').all() as Panel[];
+}
+export function getPanel(id: number): Panel | undefined {
+  return db.prepare('SELECT * FROM panels WHERE id = ?').get(id) as Panel | undefined;
+}
+export type PanelInput = Pick<Panel, 'name' | 'channel_id' | 'source' | 'source_url' | 'content' | 'color' | 'footer' | 'enabled'>;
+export function createPanel(p: PanelInput & { etag?: string }): Panel {
+  const r = db.prepare(`INSERT INTO panels (name, channel_id, source, source_url, content, color, footer, enabled, etag,
+    content_updated_at, last_checked_at)
+    VALUES (@name, @channel_id, @source, @source_url, @content, @color, @footer, @enabled, @etag, datetime('now'),
+    CASE WHEN @source = 'url' THEN datetime('now') ELSE NULL END)`).run({ ...p, etag: p.etag ?? '' });
+  return getPanel(Number(r.lastInsertRowid))!;
+}
+/** Settings edit. Bumps content_updated_at only when the markdown actually changed. */
+export function updatePanel(id: number, p: PanelInput & { etag?: string }): Panel {
+  db.prepare(`UPDATE panels SET name = @name, channel_id = @channel_id, source = @source, source_url = @source_url,
+    content_updated_at = CASE WHEN content != @content THEN datetime('now') ELSE content_updated_at END,
+    content = @content, color = @color, footer = @footer, enabled = @enabled,
+    etag = COALESCE(@etag, etag), updated_at = datetime('now') WHERE id = @id`).run({ ...p, etag: p.etag ?? null, id });
+  return getPanel(id)!;
+}
+export type PanelState = Partial<Pick<Panel, 'content' | 'etag' | 'posted_hash' | 'posted_channel_id' | 'message_ids'
+  | 'last_error' | 'fail_count'>> & { checked?: boolean; posted?: boolean; contentChanged?: boolean };
+/** Sync bookkeeping (fetch results, posted messages, errors). */
+export function setPanelState(id: number, st: PanelState): void {
+  const cols: string[] = [];
+  const vals: Record<string, unknown> = { id };
+  for (const k of ['content', 'etag', 'posted_hash', 'posted_channel_id', 'message_ids', 'last_error', 'fail_count'] as const) {
+    if (st[k] !== undefined) { cols.push(`${k} = @${k}`); vals[k] = st[k]; }
+  }
+  if (st.checked) cols.push(`last_checked_at = datetime('now')`);
+  if (st.posted) cols.push(`last_posted_at = datetime('now')`);
+  if (st.contentChanged) cols.push(`content_updated_at = datetime('now')`);
+  if (cols.length) db.prepare(`UPDATE panels SET ${cols.join(', ')} WHERE id = @id`).run(vals);
+}
+export function deletePanel(id: number): void {
+  db.prepare('DELETE FROM panels WHERE id = ?').run(id);
 }
 
 // ---------- audit ----------

@@ -5,6 +5,9 @@ import Audit from './pages/Audit';
 import Containers from './pages/Containers';
 import Discord from './pages/Discord';
 import Login from './pages/Login';
+import PanelEditor from './pages/PanelEditor';
+import PanelHelp from './pages/PanelHelp';
+import Panels from './pages/Panels';
 import Requests from './pages/Requests';
 import ScriptEditor from './pages/ScriptEditor';
 import Scripts from './pages/Scripts';
@@ -21,6 +24,9 @@ export default function App() {
         <Route path="/scripts" element={<Scripts />} />
         <Route path="/scripts/:id" element={<ScriptEditor />} />
         <Route path="/requests" element={<Requests />} />
+        <Route path="/panels" element={<Panels />} />
+        <Route path="/panels/help" element={<PanelHelp />} />
+        <Route path="/panels/:id" element={<PanelEditor />} />
         <Route path="/discord" element={<Discord />} />
         <Route path="/users" element={<Users />} />
         <Route path="/audit" element={<Audit />} />

@@ -10,6 +10,7 @@ StormWarden is Stormsmith's partner. Stormsmith runs the game servers. StormWard
   - Script commands are **hidden** from everyone except the roles or people you grant them to.
 - **Feature requests into Vikunja.** Each container gets its own request project, role-gated from the web UI. `/request <project>` opens a form, files a task in the linked Vikunja project, and starts a Discord thread with a **triage panel** for admins (Kanban column and label dropdowns, filled from Vikunja). Thread replies become Vikunja comments, and Vikunja comments get posted back into the thread. When the task is marked done, the thread gets a closing note and is archived.
 - **Hands off itself and Stormsmith.** StormWarden refuses to control its own container (no self-restart or self-update) and any container Stormsmith manages. It learns which those are from Stormsmith's own database.
+- **Panels.** Embed messages in a channel kept in sync with markdown: type it in the web UI, or point it at a public GitHub file such as a bot's `COMMANDS.md` and it updates itself whenever the file changes.
 - **Web control panel** for you, LAN-only. Sign in with a password, or with Discord as a backup (linked accounts only). You can switch password sign-in off entirely. Manage containers, per-role and per-user grants, scripts and their run history, request projects, Discord bot settings, web users, and an audit log of who did what.
 
 Same stack and look as Stormsmith: Node 22 + TypeScript + Express + better-sqlite3 + dockerode + discord.js, and React 18 + Vite. All data lives in one SQLite file.
@@ -84,6 +85,24 @@ esac
      ```
    - Who can run it: add the Arctic Academy role (or specific people).
 3. Save. The command appears in Discord within a few seconds.
+
+## Panels
+
+A panel is one or more embed messages that StormWarden posts in a text or announcement channel and keeps matching a markdown source. Create them under **Panels**:
+
+- **From a link:** paste a public GitHub file link (`https://github.com/<owner>/<repo>/blob/<branch>/COMMANDS.md`, or its Raw link). StormWarden checks it every 30 minutes, sending the last ETag so an unchanged file costs a single 304, and edits the Discord messages only when the content changed. **Refresh now** checks immediately. GitHub caches raw files for about 5 minutes after a push.
+- **Type it in:** for private repos or one-off panels. **Detach** turns a link panel into a typed one, keeping the current content.
+
+**Template & help** on the Panels page has a starter `COMMANDS.md` (modelled on the Arctic Academy Role Manager's) and the formatting rules. In short:
+
+- The first `#` heading is the first embed's title (linked to the file). Each next-level heading (`##`, or `###` if there are no `##`) starts a new embed.
+- Tables become bullet lists (``- `/cmd` — What it does *(Who: Admin)*``), hard-wrapped paragraphs are re-joined, relative links point at the file's neighbours on GitHub, and images become links.
+- An embed holds ~4,000 characters and a message 10 embeds / 6,000 characters, so long files span several messages (max 10). Oversized sections continue in an untitled embed, never splitting a code block.
+- Mentions in a file never ping anyone.
+
+If a check fails, the last good version stays posted and the error shows on the panel. After 3 failures in a row the log channel gets one ping (and a note when it recovers). Deleted panel messages are reposted at the next check; **Repost** does it on demand. Unticking **Enabled** or deleting a panel removes its messages. Give panels a channel of their own: when a panel grows, new messages are added at the bottom.
+
+Fetching is limited to public `https` hosts (no LAN or localhost addresses), 256 KB, 10 seconds and 3 redirects. The bot needs View Channel, Send Messages, Embed Links and Read Message History in the panel's channel.
 
 ## Deploying on StormTower (Unraid)
 

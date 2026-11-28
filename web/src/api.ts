@@ -1,5 +1,6 @@
 import type {
-  AuditEntry, BotStatus, ContainerGrant, FeatureRequest, GuildMeta, HostContainer, ManagedContainer, ProjectMap, Run,
+  AuditEntry, BotStatus, ContainerGrant, FeatureRequest, GuildMeta, HostContainer, ManagedContainer, Panel, PanelRender,
+  PanelSyncResult, ProjectMap, Run,
   RunSummary, Script, Settings, SubjectRef, User, VikunjaLabel, VikunjaProject,
 } from './types';
 
@@ -79,6 +80,16 @@ export const api = {
   deleteProjectMap: (id: number) => request('DELETE', `/api/requests/projects/${id}`),
   listRequests: () => request<{ requests: FeatureRequest[] }>('GET', '/api/requests'),
   syncRequests: () => request<{ checked: number; posted: number; closed: number }>('POST', '/api/requests/sync'),
+
+  listPanels: () => request<{ panels: Panel[]; checkMinutes: number }>('GET', '/api/panels'),
+  getPanel: (id: number) => request<{ panel: Panel; render: PanelRender }>('GET', `/api/panels/${id}`),
+  previewPanel: (data: Partial<Panel>) => request<{ render: PanelRender; content?: string }>('POST', '/api/panels/preview', data),
+  createPanel: (data: Partial<Panel>) => request<{ panel: Panel; sync: PanelSyncResult }>('POST', '/api/panels', data),
+  updatePanel: (id: number, data: Partial<Panel>) => request<{ panel: Panel; sync: PanelSyncResult }>('PUT', `/api/panels/${id}`, data),
+  refreshPanel: (id: number) => request<{ panel: Panel; sync: PanelSyncResult }>('POST', `/api/panels/${id}/refresh`),
+  repostPanel: (id: number) => request<{ panel: Panel; sync: PanelSyncResult }>('POST', `/api/panels/${id}/repost`),
+  detachPanel: (id: number) => request<{ panel: Panel; sync: PanelSyncResult }>('POST', `/api/panels/${id}/detach`),
+  deletePanel: (id: number) => request('DELETE', `/api/panels/${id}`),
 
   audit: (before?: number) => request<{ entries: AuditEntry[] }>('GET', `/api/audit${before ? `?before=${before}` : ''}`),
 };

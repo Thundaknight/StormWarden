@@ -16,6 +16,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           <NavLink to="/" end>Containers</NavLink>
           <NavLink to="/scripts">Scripts</NavLink>
           <NavLink to="/requests">Requests</NavLink>
+          <NavLink to="/panels">Panels</NavLink>
           <NavLink to="/discord">Discord Bot</NavLink>
           <NavLink to="/users">Users</NavLink>
           <NavLink to="/audit">Audit Log</NavLink>

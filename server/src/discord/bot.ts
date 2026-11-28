@@ -15,6 +15,7 @@ import { getStates, getUptimeStart, performAction, type ContainerAction, type Co
 import { isScriptRunning, parseOptions, RESERVED_COMMANDS, runScript, type RunResult } from '../scriptRunner';
 import type { Script, SubjectRef } from '../types';
 import { canContainer, canRequest, canRunScript, containersFor, isWardenAdmin, projectsFor } from './perms';
+import { panelSync } from './panels';
 import { requestSync } from './requests';
 
 const STATE_EMOJI: Record<ContainerState, string> = {
@@ -104,11 +105,13 @@ class DiscordBot {
       return;
     }
     requestSync.start(client);
+    panelSync.start(client, (content, alert) => this.postLog(content, alert));
     console.log(`[discord] logged in as ${client.user?.tag}`);
   }
 
   async stop(): Promise<void> {
     requestSync.stop();
+    panelSync.stop();
     if (this.client) {
       await this.client.destroy().catch(() => {});
       this.client = null;
