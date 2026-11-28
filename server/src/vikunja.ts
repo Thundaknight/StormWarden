@@ -45,7 +45,8 @@ async function raw(method: string, path: string, body?: unknown): Promise<any> {
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
     const msg = data?.detail || data?.message || data?.title || `HTTP ${res.status}`;
-    throw new VikunjaError(res.status, `Vikunja: ${msg}`);
+    // Name the route: a token missing one permission fails only on that route, with a generic "invalid token".
+    throw new VikunjaError(res.status, `Vikunja ${res.status} on ${method} ${path.split('?')[0]}: ${msg}`);
   }
   return data;
 }

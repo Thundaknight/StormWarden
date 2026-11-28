@@ -93,7 +93,8 @@ class RequestSync {
     const html = (description ? textToHtml(description) : '')
       + `<p><em>Requested by ${escapeHtml(who)} via Discord (StormWarden).</em></p>`;
     const task = await vikunja.createTask(project.vikunja_project_id, title, html);
-    const taskLabel = task.identifier || String(task.index ?? task.id);
+    // identifier is already "#2" on projects without a prefix; the embed adds its own "#".
+    const taskLabel = (task.identifier || String(task.index ?? task.id)).replace(/^#/, '');
 
     const request = createRequest({
       project_map_id: project.id, vikunja_task_id: task.id, thread_id: '',
@@ -179,16 +180,25 @@ class RequestSync {
     const project = getProjectMap(req.project_map_id);
     if (!project) throw new Error('Request project was deleted');
 
+    // Each Vikunja read is optional: a failure (usually a missing token permission) shrinks the panel instead of
+    // stopping it from being posted, and the failing route is shown in the footer.
+    const failed: string[] = [];
+    const soft = <T>(p: Promise<T>, fallback: T) => p.catch((err) => {
+      console.warn('[requests] triage read failed:', err?.message || err);
+      failed.push(String(err?.message || err).replace(/^Vikunja \d+ on /, '').split(':')[0]);
+      return fallback;
+    });
     const [view, task, allLabels] = await Promise.all([
-      vikunja.getKanbanView(project.vikunja_project_id).catch(() => null),
-      vikunja.getTask(req.vikunja_task_id),
-      vikunja.listLabels().catch(() => []),
+      soft(vikunja.getKanbanView(project.vikunja_project_id), null),
+      soft(vikunja.getTask(req.vikunja_task_id), null),
+      soft(vikunja.listLabels(), []),
     ]);
-    const buckets = view ? await vikunja.listBuckets(project.vikunja_project_id, view.id).catch(() => []) : [];
+    const buckets = view ? await soft(vikunja.listBuckets(project.vikunja_project_id, view.id), []) : [];
     let allowed: number[] = [];
     try { allowed = JSON.parse(project.label_ids || '[]'); } catch { /* all */ }
     const labels = (allowed.length ? allLabels.filter((l) => allowed.includes(l.id)) : allLabels).slice(0, 25);
-    const current = new Set((task.labels || []).map((l) => l.id));
+    const taskLabels = task?.labels || [];
+    const current = new Set(taskLabels.map((l) => l.id));
     const bucketId = req.bucket_id || view?.default_bucket_id || 0;
     const map = resolveBuckets(project, view);
     const status = req.status;
@@ -202,8 +212,11 @@ class RequestSync {
       .addFields(
         { name: 'Status', value: status ? `${STATUS_META[status].emoji} ${STATUS_META[status].label}` : '—', inline: true },
         { name: 'Column', value: buckets.find((b) => b.id === bucketId)?.title || '—', inline: true },
-        { name: 'Labels', value: (task.labels || []).map((l) => l.title).join(', ') || '—', inline: true },
+        { name: 'Labels', value: taskLabels.map((l) => l.title).join(', ') || '—', inline: true },
       );
+    if (failed.length) {
+      embed.setFooter({ text: `⚠️ Vikunja refused: ${[...new Set(failed)].join(', ')} — check the API token's permissions.`.slice(0, 2048) });
+    }
 
     const rows: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> = [];
     if (req.done) {
@@ -226,7 +239,7 @@ class RequestSync {
         new StringSelectMenuBuilder().setCustomId(`sw:tb:${req.id}`).setPlaceholder('Kanban column…')
           .addOptions(buckets.slice(0, 25).map((b) => ({ label: b.title.slice(0, 100), value: String(b.id), default: b.id === bucketId }))),
       ));
-    } else {
+    } else if (!failed.length) {
       embed.setFooter({ text: 'This project has no Kanban view, so there are no columns to pick.' });
     }
     if (labels.length) {
@@ -469,6 +482,11 @@ class RequestSync {
         stats.checked++;
         const thread = await this.fetchThread(req);
         if (!thread) continue;
+        if (!req.triage_message_id) {
+          // The panel didn't make it when the request was filed (e.g. a Vikunja error); post it now.
+          await this.postTriage(req.id, thread).catch((err) =>
+            console.warn('[requests] triage message retry failed:', err?.message || err));
+        }
 
         let comments;
         try {
