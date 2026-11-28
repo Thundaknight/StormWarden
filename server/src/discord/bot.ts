@@ -598,6 +598,7 @@ class DiscordBot {
         : { labelIds: i.values.map((v) => parseInt(v, 10)) }, member.user.username);
       if (view) await i.editReply(view); // null = a status change, which already edited the panel
     } catch (err: any) {
+      console.warn('[requests] triage action failed:', err?.message || err);
       await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
     }
   }
@@ -628,6 +629,7 @@ class DiscordBot {
     try {
       await requestSync.setStatus(requestId, status, member.user.username);
     } catch (err: any) {
+      console.warn('[requests] triage action failed:', err?.message || err);
       await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
     }
   }
@@ -689,6 +691,7 @@ class DiscordBot {
     try {
       await requestSync.setStatus(requestId, status, member.user.username, i.fields.getTextInputValue('note').trim());
     } catch (err: any) {
+      console.warn('[requests] triage action failed:', err?.message || err);
       await i.followUp({ content: `❌ Vikunja update failed: ${err?.message || err}`, ephemeral: true });
     }
   }

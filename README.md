@@ -174,7 +174,7 @@ Commands are registered as **guild** commands, so changes show up within seconds
    - The **container** (fills in the name and key)
    - The **Vikunja project**
    - The **thread channel**: a forum channel gets one post per request; a text channel gets a message plus a thread
-   - The **status buttons**: which Kanban column each of To do / Doing / Done / Not Possible moves the task to. They're pre-filled from the column names (and the view's default / done columns), and a status with no column gets no button. Vikunja has no "Not Possible" column by default, so create one first.
+   - The **status buttons**: which Kanban column each of To do / Doing / Done / Not Possible moves the task to. They're pre-filled from the column names (and the view's default / done columns). Until you save a mapping, the bot guesses from the column names the same way, and a status with no matching column gets no button. Vikunja has no "Not Possible" column by default, so create one first.
    - The **triage labels** to offer (max 25)
    - **Who can request**: the roles or people. Empty means admins only.
 
