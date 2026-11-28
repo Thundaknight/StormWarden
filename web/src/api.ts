@@ -45,8 +45,8 @@ export const api = {
   availableContainers: () => request<{ containers: HostContainer[] }>('GET', '/api/containers/available'),
   addContainer: (container_name: string, display_name: string, description: string) =>
     request<{ container: ManagedContainer }>('POST', '/api/containers', { container_name, display_name, description }),
-  updateContainer: (id: number, display_name: string, description: string) =>
-    request('PUT', `/api/containers/${id}`, { display_name, description }),
+  updateContainer: (id: number, changes: { display_name?: string; description?: string }) =>
+    request('PUT', `/api/containers/${id}`, changes),
   setContainerGrants: (id: number, grants: ContainerGrant[]) => request('PUT', `/api/containers/${id}/grants`, { grants }),
   removeContainer: (id: number) => request('DELETE', `/api/containers/${id}`),
   containerAction: (id: number, action: 'start' | 'stop' | 'restart') => request('POST', `/api/containers/${id}/action`, { action }),

@@ -76,8 +76,18 @@ router.put('/:id', (req, res) => {
   const id = parseInt(req.params.id, 10);
   const c = getContainer(id);
   if (!c) return void res.status(404).json({ error: 'Not found' });
-  const { display_name, description } = req.body || {};
-  updateContainer(id, String(display_name || c.display_name).slice(0, 80), String(description ?? c.description).slice(0, 500));
+  const body = req.body || {};
+  // Only fields actually sent are changed; a blank display name keeps the current one.
+  const name = typeof body.display_name === 'string' && body.display_name.trim()
+    ? body.display_name.trim().slice(0, 80) : c.display_name;
+  const desc = typeof body.description === 'string' ? body.description.slice(0, 500) : c.description;
+  const changes: string[] = [];
+  if (name !== c.display_name) changes.push(`name: "${c.display_name}" → "${name}"`);
+  if (desc !== c.description) changes.push(`description: "${c.description}" → "${desc}"`);
+  if (changes.length) {
+    updateContainer(id, name, desc);
+    audit(req.user!.username, 'web', 'container.update', c.container_name, changes.join('; ').slice(0, 1000));
+  }
   res.json({ container: getContainer(id) });
 });
 
@@ -93,7 +103,9 @@ router.put('/:id/grants', (req, res) => {
       can_view: !!g.can_view, can_control: !!g.can_control, can_logs: false,
     }));
   setContainerGrants(id, clean);
-  audit(req.user!.username, 'web', 'container.grants', c.container_name, `${clean.length} grants`);
+  const summary = clean.map((g: any) => `${g.subject_type === 'role' ? '@' : ''}${g.subject_name || g.subject_id} (${g.can_control ? 'control' : 'view'})`);
+  audit(req.user!.username, 'web', 'container.grants', c.container_name,
+    `${clean.length} grants${summary.length ? `: ${summary.join(', ')}` : ''}`.slice(0, 1000));
   discordBot.queueCommandRefresh(); // grants decide who sees /status and /control
   res.json({ grants: listContainerGrants(id) });
 });

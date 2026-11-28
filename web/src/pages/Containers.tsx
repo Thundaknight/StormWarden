@@ -109,7 +109,7 @@ export default function Containers() {
         ))}
       </div>
       {adding && <AddContainerModal onClose={() => setAdding(false)} onAdded={() => { setAdding(false); load(); }} />}
-      {editing && <AccessModal container={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {editing && <AccessModal key={editing.id} container={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       {logsFor && <LogsModal container={logsFor} onClose={() => setLogsFor(null)} />}
     </div>
   );
@@ -167,6 +167,14 @@ function AddContainerModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   );
 }
 
+/** Order-independent fingerprint of a grant list (who + what), for change detection. */
+function grantsKey(grants: ContainerGrant[]): string {
+  return grants
+    .map((g) => `${g.subject_type}:${g.subject_id}:${g.can_view || g.can_control ? 1 : 0}:${g.can_control ? 1 : 0}`)
+    .sort()
+    .join('|');
+}
+
 function AccessModal({ container, onClose, onSaved }: { container: ManagedContainer; onClose: () => void; onSaved: () => void }) {
   const { meta } = useGuildMeta();
   const [grants, setGrants] = useState<ContainerGrant[]>(container.grants.map((g) => ({ ...g, can_view: !!g.can_view, can_control: !!g.can_control, can_logs: !!g.can_logs })));
@@ -176,8 +184,12 @@ function AccessModal({ container, onClose, onSaved }: { container: ManagedContai
 
   const save = async () => {
     try {
-      await api.updateContainer(container.id, name, desc);
-      await api.setContainerGrants(container.id, grants);
+      // Send only what was edited, so a save can never overwrite untouched fields with stale copies.
+      const details: { display_name?: string; description?: string } = {};
+      if (name.trim() !== container.display_name) details.display_name = name.trim();
+      if (desc !== container.description) details.description = desc;
+      if (Object.keys(details).length) await api.updateContainer(container.id, details);
+      if (grantsKey(grants) !== grantsKey(container.grants)) await api.setContainerGrants(container.id, grants);
       onSaved();
     } catch (e: any) { setError(e.message); }
   };
