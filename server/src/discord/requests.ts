@@ -8,7 +8,7 @@ import {
   markCommentSynced, setRequestDone, setRequestThread, setRequestTriage,
 } from '../db';
 import { REQUEST_STATUSES, type FeatureRequest, type RequestStatus, type VikunjaProjectMap } from '../types';
-import { htmlToText, textToHtml, escapeHtml, vikunja, type VikunjaView } from '../vikunja';
+import { htmlToText, textToHtml, escapeHtml, vikunja, type VikunjaBucket, type VikunjaView } from '../vikunja';
 
 const COLOR_REQUEST = 0x3aa8ff;
 const COLOR_VIKUNJA = 0x8f6bff;
@@ -31,8 +31,19 @@ export function isRequestStatus(v: unknown): v is RequestStatus {
 
 type BucketMap = Partial<Record<RequestStatus, number>>;
 
-/** The project's status → bucket mapping, falling back to the view's default (To do) and done (Done) buckets. */
-function resolveBuckets(project: VikunjaProjectMap, view: VikunjaView | null): BucketMap {
+/** Column-name guesses for statuses the web UI hasn't mapped (same patterns as the web UI's pre-fill). */
+const STATUS_NAME_MATCH: Record<RequestStatus, RegExp> = {
+  todo: /^to[\s-]?do$|^backlog$|^open$/i,
+  doing: /^doing$|in[\s-]?progress|^working/i,
+  done: /^done$|^complete/i,
+  not_possible: /not[\s-]?possible|won'?t|rejected|declined/i,
+};
+
+/**
+ * The project's status → bucket mapping: the saved mapping first, then column names, then the view's
+ * default (To do) and done (Done) buckets. A bucket is never used for two statuses.
+ */
+function resolveBuckets(project: VikunjaProjectMap, view: VikunjaView | null, buckets: VikunjaBucket[] = []): BucketMap {
   let raw: Record<string, unknown> = {};
   try { raw = JSON.parse(project.status_buckets || '{}') || {}; } catch { /* none */ }
   const out: BucketMap = {};
@@ -41,9 +52,20 @@ function resolveBuckets(project: VikunjaProjectMap, view: VikunjaView | null): B
     if (id > 0) out[s] = id;
   }
   const used = new Set(Object.values(out));
+  for (const s of REQUEST_STATUSES) {
+    if (out[s]) continue;
+    const b = buckets.find((x) => STATUS_NAME_MATCH[s].test(x.title.trim()) && !used.has(x.id));
+    if (b) { out[s] = b.id; used.add(b.id); }
+  }
   if (!out.todo && view?.default_bucket_id && !used.has(view.default_bucket_id)) out.todo = view.default_bucket_id;
   if (!out.done && view?.done_bucket_id && !used.has(view.done_bucket_id)) out.done = view.done_bucket_id;
   return out;
+}
+
+async function loadBoard(project: VikunjaProjectMap): Promise<{ view: VikunjaView | null; buckets: VikunjaBucket[]; map: BucketMap }> {
+  const view = await vikunja.getKanbanView(project.vikunja_project_id);
+  const buckets = view ? await vikunja.listBuckets(project.vikunja_project_id, view.id) : [];
+  return { view, buckets, map: resolveBuckets(project, view, buckets) };
 }
 
 function statusForBucket(map: BucketMap, bucketId: number): RequestStatus | '' {
@@ -160,9 +182,9 @@ class RequestSync {
   private async postTriage(requestId: number, thread: ThreadChannel): Promise<void> {
     const req = getRequest(requestId)!;
     const project = getProjectMap(req.project_map_id)!;
-    const view = await vikunja.getKanbanView(project.vikunja_project_id).catch(() => null);
+    const { view, map } = await loadBoard(project).catch(() => ({ view: null, map: {} as BucketMap }));
     if (view?.default_bucket_id) {
-      const status = statusForBucket(resolveBuckets(project, view), view.default_bucket_id);
+      const status = statusForBucket(map, view.default_bucket_id);
       setRequestTriage(requestId, { bucket_id: view.default_bucket_id, status });
       await this.setReaction(thread, status);
     }
@@ -200,7 +222,7 @@ class RequestSync {
     const taskLabels = task?.labels || [];
     const current = new Set(taskLabels.map((l) => l.id));
     const bucketId = req.bucket_id || view?.default_bucket_id || 0;
-    const map = resolveBuckets(project, view);
+    const map = resolveBuckets(project, view, buckets);
     const status = req.status;
 
     const embed = new EmbedBuilder()
@@ -261,9 +283,9 @@ class RequestSync {
 
     if (change.bucketId) {
       // Picking a column mapped to a status behaves like that status button (Done / Not Possible close the thread).
-      const view = await vikunja.getKanbanView(project.vikunja_project_id);
+      const { view, map } = await loadBoard(project);
       if (!view) throw new Error('Project has no Kanban view');
-      const status = statusForBucket(resolveBuckets(project, view), change.bucketId);
+      const status = statusForBucket(map, change.bucketId);
       if (status) {
         await this.setStatus(requestId, status, actor);
         return null; // setStatus already refreshed the panel
@@ -313,8 +335,8 @@ class RequestSync {
       if (!req) throw new Error('Request not found');
       const project = getProjectMap(req.project_map_id);
       if (!project) throw new Error('Request project was deleted');
-      const view = await vikunja.getKanbanView(project.vikunja_project_id);
-      const bucketId = resolveBuckets(project, view)[status];
+      const { view, map } = await loadBoard(project);
+      const bucketId = map[status];
       if (!view || !bucketId) throw new Error(`No Vikunja column is mapped to "${STATUS_META[status].label}" for this project.`);
 
       // Un-done first: un-marking a task can move it to the default column, so the explicit move comes after.
@@ -446,13 +468,14 @@ class RequestSync {
     this.polling = true;
     try {
       // One Kanban lookup per project per poll.
-      const boards = new Map<number, { map: BucketMap; taskBuckets: Map<number, number> } | null>();
+      const boards = new Map<number, { map: BucketMap; viewBuckets: Set<number>; taskBuckets: Map<number, number> } | null>();
       const board = async (project: VikunjaProjectMap) => {
         if (!boards.has(project.id)) {
           try {
-            const view = await vikunja.getKanbanView(project.vikunja_project_id);
+            const { view, map } = await loadBoard(project);
             boards.set(project.id, view
-              ? { map: resolveBuckets(project, view), taskBuckets: await vikunja.taskBuckets(project.vikunja_project_id, view.id) }
+              ? { map, viewBuckets: new Set((await vikunja.listBuckets(project.vikunja_project_id, view.id)).map((x) => x.id)),
+                taskBuckets: await vikunja.taskBuckets(project.vikunja_project_id, view.id) }
               : null);
           } catch (err: any) {
             console.warn(`[requests] reading Kanban for ${project.display_name} failed:`, err?.message || err);
@@ -467,7 +490,7 @@ class RequestSync {
         const project = getProjectMap(req.project_map_id);
         if (!project) continue;
         const b = await board(project);
-        const bucketId = b?.taskBuckets.get(req.vikunja_task_id);
+        let bucketId = b?.taskBuckets.get(req.vikunja_task_id);
 
         if (req.done) {
           if (bucketId === undefined || !b) continue;
@@ -511,8 +534,11 @@ class RequestSync {
           }
         }
 
-        const task = await vikunja.getTask(req.vikunja_task_id).catch(() => null);
+        const task = await vikunja.getTask(req.vikunja_task_id, true).catch(() => null);
         if (!task) continue;
+        // The task's own bucket list isn't capped like the board listing; use its bucket in this Kanban view.
+        const own = (task.buckets || []).find((x) => b?.viewBuckets.has(x.id));
+        if (own) bucketId = own.id;
         // Unknown column (task not in the capped listing) keeps the stored status.
         let status: RequestStatus | '' = bucketId !== undefined && b ? statusForBucket(b.map, bucketId) : req.status;
         if (task.done) status = 'done';

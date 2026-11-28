@@ -11,6 +11,8 @@ export interface VikunjaLabel { id: number; title: string; hex_color?: string }
 export interface VikunjaTask {
   id: number; title: string; done: boolean; identifier?: string; index?: number; project_id: number;
   bucket_id?: number; labels?: VikunjaLabel[] | null;
+  /** Only with ?expand=buckets: the task's bucket in each Kanban view. */
+  buckets?: Array<{ id: number; title?: string }> | null;
 }
 export interface VikunjaView { id: number; title: string; view_kind: string | number; default_bucket_id?: number; done_bucket_id?: number }
 export interface VikunjaBucket { id: number; title: string; position?: number }
@@ -143,8 +145,31 @@ export const vikunja = {
     return b.sort((x, y) => (x.position ?? 0) - (y.position ?? 0));
   },
 
+  /**
+   * Moves a task to a bucket and checks that it actually moved. If the v2 call is accepted but the task
+   * stays put, the v1 route is tried directly; if it still hasn't moved, this throws instead of letting
+   * StormWarden record a column the task isn't in.
+   */
   async moveToBucket(projectId: number, viewId: number, bucketId: number, taskId: number): Promise<void> {
-    await callVerbs('POST', 'POST', `/projects/${projectId}/views/${viewId}/buckets/${bucketId}/tasks`, { task_id: taskId });
+    const path = `/projects/${projectId}/views/${viewId}/buckets/${bucketId}/tasks`;
+    const body = { task_id: taskId, bucket_id: bucketId, project_view_id: viewId };
+    await callVerbs('POST', 'POST', path, body);
+    if (await this.taskInBucket(taskId, bucketId) !== false) return;
+    console.warn(`[vikunja] task ${taskId} didn't move to bucket ${bucketId} via v2; retrying on /api/v1`);
+    await raw('POST', `/api/v1${path}`, body);
+    if (await this.taskInBucket(taskId, bucketId) === false) {
+      throw new Error(`Vikunja accepted the move but task ${taskId} is still not in column ${bucketId}`);
+    }
+  },
+
+  /** true / false from the task's expanded bucket list; null when Vikunja doesn't return one (can't tell). */
+  async taskInBucket(taskId: number, bucketId: number): Promise<boolean | null> {
+    try {
+      const t: VikunjaTask = await call('GET', `/tasks/${taskId}?expand=buckets`);
+      return Array.isArray(t?.buckets) ? t.buckets.some((b) => b?.id === bucketId) : null;
+    } catch {
+      return null;
+    }
   },
 
   /** Labels visible to the token's user (own labels + labels on tasks it can see). */
@@ -164,8 +189,8 @@ export const vikunja = {
     return call('CREATE', `/projects/${projectId}/tasks`, { title, description: descriptionHtml });
   },
 
-  async getTask(taskId: number): Promise<VikunjaTask> {
-    return call('GET', `/tasks/${taskId}`);
+  async getTask(taskId: number, expandBuckets = false): Promise<VikunjaTask> {
+    return call('GET', `/tasks/${taskId}${expandBuckets ? '?expand=buckets' : ''}`);
   },
 
   /**
