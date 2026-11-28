@@ -23,7 +23,7 @@ Same stack and look as Stormsmith: Node 22 + TypeScript + Express + better-sqlit
 | **Warden admins in Discord** (Administrator permission, the server owner, or a role you pick under *Discord Bot → Warden admins*) | Every container action, every script, every request project. |
 | **Everyone else in Discord** | Only what a **grant** gives them. A grant targets a **role** (anyone holding it) or a **single user**. |
 
-Grants are set per container (**View** → `/status`, or **Start/Stop/Restart** → `/status` and `/control`), per script (allowed or not), and per request project. A request project or script with no grants is **admins only**. Grants add up: one matching grant is enough. Triaging requests (setting the Kanban column and labels) is always admins only.
+Grants are set per container (**View** → `/status`; **Start**, **Stop** and **Restart** each allow that one `/control` action and include View), per script (allowed or not), and per request project. A request project or script with no grants is **admins only**. Grants add up: one matching grant is enough. Triaging requests (setting the Kanban column and labels) is always admins only.
 
 ### Off-limits containers
 
@@ -41,8 +41,8 @@ After that, whenever you change container, request-project or script grants, or 
 
 | Command | Visible to (plus Warden admin roles and Discord admins) |
 | --- | --- |
-| `/status` | anyone with a View or Start/Stop/Restart grant on any container |
-| `/control` | anyone with a Start/Stop/Restart grant on any container |
+| `/status` | anyone with any grant on any container |
+| `/control` | anyone with a Start, Stop or Restart grant on any container (they see all three subcommands; the ones they lack are refused) |
 | `/request` | anyone with a grant on any enabled request project |
 | scripts | that script's grants |
 

@@ -10,6 +10,12 @@ import { getSelfContainerName, getStormsmithContainers, protectedMessage, protec
 import { asyncRoute } from './helpers';
 
 const router = Router();
+
+/** "view", or the granted actions, e.g. "start, restart". */
+function grantActions(g: { can_start: boolean; can_stop: boolean; can_restart: boolean }): string {
+  const acts = (['start', 'stop', 'restart'] as const).filter((a) => g[`can_${a}`]);
+  return acts.length ? acts.join(', ') : 'view';
+}
 router.use(requireAuth);
 
 /** Managed containers with live state and their Discord grants. */
@@ -100,10 +106,10 @@ router.put('/:id/grants', (req, res) => {
     .filter((g: any) => isSubjectType(g?.subject_type) && /^\d{15,22}$/.test(String(g?.subject_id || '')))
     .map((g: any) => ({
       subject_type: g.subject_type, subject_id: String(g.subject_id), subject_name: String(g.subject_name || '').slice(0, 100),
-      can_view: !!g.can_view, can_control: !!g.can_control, can_logs: false,
+      can_view: !!g.can_view, can_start: !!g.can_start, can_stop: !!g.can_stop, can_restart: !!g.can_restart, can_logs: false,
     }));
   setContainerGrants(id, clean);
-  const summary = clean.map((g: any) => `${g.subject_type === 'role' ? '@' : ''}${g.subject_name || g.subject_id} (${g.can_control ? 'control' : 'view'})`);
+  const summary = clean.map((g: any) => `${g.subject_type === 'role' ? '@' : ''}${g.subject_name || g.subject_id} (${grantActions(g)})`);
   audit(req.user!.username, 'web', 'container.grants', c.container_name,
     `${clean.length} grants${summary.length ? `: ${summary.join(', ')}` : ''}`.slice(0, 1000));
   discordBot.queueCommandRefresh(); // grants decide who sees /status and /control

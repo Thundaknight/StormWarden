@@ -2,7 +2,7 @@ export interface User { id: number; username: string; role: 'admin'; created_at?
 
 export type SubjectType = 'role' | 'user';
 export interface SubjectRef { subject_type: SubjectType; subject_id: string; subject_name: string }
-export interface ContainerGrant extends SubjectRef { can_view: number | boolean; can_control: number | boolean; can_logs: number | boolean }
+export interface ContainerGrant extends SubjectRef { can_view: number | boolean; can_control: number | boolean; can_start: number | boolean; can_stop: number | boolean; can_restart: number | boolean; can_logs: number | boolean }
 
 export type ContainerState = 'running' | 'paused' | 'restarting' | 'exited' | 'created' | 'dead' | 'removing' | 'not_found';
 

@@ -186,8 +186,8 @@ export default function Discord() {
       <div className="card">
         <h2>Commands members get</h2>
         <ul className="muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
-          <li><span className="mono">/status [container]</span> — containers they have a View or Start/Stop/Restart grant for</li>
-          <li><span className="mono">/control start|stop|restart &lt;container&gt;</span> — containers they have a Start/Stop/Restart grant for; never StormWarden itself or Stormsmith's game servers</li>
+          <li><span className="mono">/status [container]</span> — containers they have any grant for</li>
+          <li><span className="mono">/control start|stop|restart &lt;container&gt;</span> — each action only on containers granted that action (all three subcommands show, ungranted ones are refused); never StormWarden itself or Stormsmith's game servers</li>
           <li><span className="mono">/request &lt;project&gt;</span> — only projects their role is allowed to request for</li>
           <li>One hidden command per enabled script, e.g. <span className="mono">/updatefrostgate</span>, visible to its granted roles</li>
           <li>Each command is hidden from anyone with no matching grant once visibility sync is authorised (until then, Discord admins only)</li>

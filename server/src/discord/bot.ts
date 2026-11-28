@@ -14,7 +14,7 @@ import { getSelfContainerName, getStormsmithContainers } from '../guard';
 import { getStates, getUptimeStart, performAction, type ContainerAction, type ContainerState } from '../docker';
 import { isScriptRunning, parseOptions, RESERVED_COMMANDS, runScript, type RunResult } from '../scriptRunner';
 import type { Script, SubjectRef } from '../types';
-import { canContainer, canRequest, canRunScript, containersFor, isWardenAdmin, projectsFor } from './perms';
+import { canContainer, type ContainerPerm, canRequest, canRunScript, containersFor, isWardenAdmin, projectsFor } from './perms';
 import { panelSync } from './panels';
 import { isRequestStatus, requestSync, STATUS_META } from './requests';
 
@@ -238,7 +238,7 @@ class DiscordBot {
 
   /**
    * Makes each hidden command visible to exactly who may use it, plus the Warden admin roles:
-   * /status → any container grant, /control → Start/Stop/Restart grants, /request → grants on
+   * /status → any container grant, /control → any Start, Stop or Restart grant, /request → grants on
    * enabled request projects, scripts → their own grants. Discord only accepts this from a guild
    * manager's OAuth token with the applications.commands.permissions.update scope, authorised once
    * from the Discord page. Without it every command stays visible to Discord admins only.
@@ -258,8 +258,8 @@ class DiscordBot {
     const enabledProjects = new Set(listProjectMaps().filter((p) => p.enabled).map((p) => p.id));
     const containerGrants = listContainerGrants();
     const targets: Array<{ name: string; subjects: SubjectRef[] }> = [
-      { name: 'status', subjects: containerGrants.filter((g) => g.can_view || g.can_control) },
-      { name: 'control', subjects: containerGrants.filter((g) => g.can_control) },
+      { name: 'status', subjects: containerGrants.filter((g) => g.can_view || g.can_start || g.can_stop || g.can_restart) },
+      { name: 'control', subjects: containerGrants.filter((g) => g.can_start || g.can_stop || g.can_restart) },
       { name: 'request', subjects: listProjectGrants().filter((g) => enabledProjects.has(g.project_map_id)) },
       ...listScripts().filter((x) => x.enabled && !RESERVED_COMMANDS.has(x.command_name))
         .map((sc) => ({ name: sc.command_name, subjects: listScriptGrants(sc.id) as SubjectRef[] })),
@@ -315,7 +315,7 @@ class DiscordBot {
   }
 
   /** Containers a member may use, minus StormWarden itself and anything Stormsmith manages. */
-  private async usableContainers(member: GuildMember, kind: 'view' | 'control') {
+  private async usableContainers(member: GuildMember, kind: ContainerPerm) {
     const self = await getSelfContainerName();
     const ss = getStormsmithContainers().names;
     return containersFor(member, kind).filter((c) => c.container_name !== self && !ss.has(c.container_name));
@@ -328,7 +328,7 @@ class DiscordBot {
     const q = String(focused.value).toLowerCase();
 
     if ((i.commandName === 'status' || i.commandName === 'control') && focused.name === 'container') {
-      const kind = i.commandName === 'status' ? 'view' : 'control';
+      const kind = (i.commandName === 'status' ? 'view' : i.options.getSubcommand()) as ContainerPerm;
       const list = (await this.usableContainers(member, kind))
         .filter((c) => !q || c.display_name.toLowerCase().includes(q) || c.container_name.toLowerCase().includes(q))
         .slice(0, 25)
@@ -388,8 +388,8 @@ class DiscordBot {
     if (!container) return void i.reply({ content: 'Pick a container.', ephemeral: true });
 
     // start / stop / restart
-    if (!canContainer(member, container.id, 'control')) return void this.denied(i);
     const action = sub as ContainerAction;
+    if (!canContainer(member, container.id, action)) return void this.denied(i);
     if (action === 'stop') {
       // Stopping is the one action that leaves something down — confirm it.
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -558,7 +558,7 @@ class DiscordBot {
 
     if (kind === 'stop') {
       const id = parseInt(a, 10);
-      if (!canContainer(member, id, 'control')) return void i.update({ content: 'You no longer have permission for that.', components: [] });
+      if (!canContainer(member, id, 'stop')) return void i.update({ content: 'You no longer have permission for that.', components: [] });
       await i.update({ content: 'Stopping…', components: [] });
       return this.doContainerAction(id, 'stop', member, (content) => i.editReply({ content }));
     }

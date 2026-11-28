@@ -8,8 +8,16 @@ import { useGuildMeta } from '../useGuildMeta';
 
 const FLAGS = [
   { key: 'can_view', label: 'View' },
-  { key: 'can_control', label: 'Start/Stop/Restart' },
+  { key: 'can_start', label: 'Start' },
+  { key: 'can_stop', label: 'Stop' },
+  { key: 'can_restart', label: 'Restart' },
 ];
+
+/** Tag shown on a grant pill: "view" or the granted actions. */
+function grantTags(g: ContainerGrant): string {
+  const acts = (['start', 'stop', 'restart'] as const).filter((a) => g[`can_${a}`]);
+  return acts.length ? `view · ${acts.join(' · ')}` : 'view';
+}
 
 export default function Containers() {
   const [containers, setContainers] = useState<ManagedContainer[]>([]);
@@ -101,7 +109,7 @@ export default function Containers() {
               {c.grants.map((g) => (
                 <span key={g.subject_type + g.subject_id} className={g.subject_type === 'role' ? 'role-pill' : 'user-pill'}>
                   {g.subject_type === 'role' ? '@' : '👤 '}{g.subject_name || g.subject_id}
-                  <span className="flag-tags">{g.can_control ? 'start/stop/restart' : 'view'}</span>
+                  <span className="flag-tags">{grantTags(g)}</span>
                 </span>
               ))}
             </div>
@@ -170,14 +178,20 @@ function AddContainerModal({ onClose, onAdded }: { onClose: () => void; onAdded:
 /** Order-independent fingerprint of a grant list (who + what), for change detection. */
 function grantsKey(grants: ContainerGrant[]): string {
   return grants
-    .map((g) => `${g.subject_type}:${g.subject_id}:${g.can_view || g.can_control ? 1 : 0}:${g.can_control ? 1 : 0}`)
+    .map((g) => {
+      const [s, t, r] = [g.can_start, g.can_stop, g.can_restart].map((x) => (x ? 1 : 0));
+      return `${g.subject_type}:${g.subject_id}:${g.can_view || s || t || r ? 1 : 0}:${s}${t}${r}`;
+    })
     .sort()
     .join('|');
 }
 
 function AccessModal({ container, onClose, onSaved }: { container: ManagedContainer; onClose: () => void; onSaved: () => void }) {
   const { meta } = useGuildMeta();
-  const [grants, setGrants] = useState<ContainerGrant[]>(container.grants.map((g) => ({ ...g, can_view: !!g.can_view, can_control: !!g.can_control, can_logs: !!g.can_logs })));
+  const [grants, setGrants] = useState<ContainerGrant[]>(container.grants.map((g) => ({
+    ...g, can_view: !!g.can_view, can_control: !!g.can_control, can_start: !!g.can_start, can_stop: !!g.can_stop,
+    can_restart: !!g.can_restart, can_logs: !!g.can_logs,
+  })));
   const [name, setName] = useState(container.display_name);
   const [desc, setDesc] = useState(container.description);
   const [error, setError] = useState('');
@@ -207,7 +221,8 @@ function AccessModal({ container, onClose, onSaved }: { container: ManagedContai
       </div>
       <h2>Discord access</h2>
       <p className="hint" style={{ marginTop: -6, marginBottom: 10 }}>
-        View = see it in <span className="mono">/status</span>. Start/Stop/Restart = also <span className="mono">/control start|stop|restart</span>, those three actions only — rebuilds and pulls need a script command.
+        View = see it in <span className="mono">/status</span>. Start, Stop and Restart each allow that one <span className="mono">/control</span> action (and include View) — rebuilds and pulls need a script command.
+        Anyone with at least one action sees all three <span className="mono">/control</span> subcommands, but the ones they lack are refused.
         Members with no grant on any container don't see the commands at all.
         Discord admins (Administrator permission, the server owner, or a Warden admin role) always have full access. Logs are web-only.
       </p>

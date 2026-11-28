@@ -26,12 +26,16 @@ export function matchesSubject(member: GuildMember, s: SubjectRef): boolean {
   return member.roles.cache.has(s.subject_id);
 }
 
-export type ContainerPerm = 'view' | 'control';
+/** 'view' is implied by any action grant. */
+export type ContainerPerm = 'view' | 'start' | 'stop' | 'restart';
 
 export function canContainer(member: GuildMember, containerId: number, kind: ContainerPerm): boolean {
   if (isWardenAdmin(member)) return true;
   return listContainerGrants(containerId).some((g) => matchesSubject(member, g) && (
-    kind === 'view' ? !!(g.can_view || g.can_control) : !!g.can_control
+    kind === 'view' ? !!(g.can_view || g.can_start || g.can_stop || g.can_restart)
+      : kind === 'start' ? !!g.can_start
+        : kind === 'stop' ? !!g.can_stop
+          : !!g.can_restart
   ));
 }
 

@@ -33,7 +33,11 @@ export interface ContainerGrant {
   subject_id: string;
   subject_name: string;
   can_view: number;
+  /** 1 when any of can_start/can_stop/can_restart is set (kept in sync on save). */
   can_control: number;
+  can_start: number;
+  can_stop: number;
+  can_restart: number;
   can_logs: number;
 }
 

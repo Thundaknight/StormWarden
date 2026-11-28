@@ -44,7 +44,10 @@ export function initDb(): void {
       subject_id TEXT NOT NULL,
       subject_name TEXT NOT NULL DEFAULT '',
       can_view INTEGER NOT NULL DEFAULT 1,
-      can_control INTEGER NOT NULL DEFAULT 0,
+      can_control INTEGER NOT NULL DEFAULT 0, -- 1 when any of start/stop/restart is set
+      can_start INTEGER NOT NULL DEFAULT 0,
+      can_stop INTEGER NOT NULL DEFAULT 0,
+      can_restart INTEGER NOT NULL DEFAULT 0,
       can_logs INTEGER NOT NULL DEFAULT 0,
       UNIQUE (container_id, subject_type, subject_id)
     );
@@ -175,6 +178,13 @@ export function initDb(): void {
   addColumn('feature_requests', 'triage_message_id', "TEXT NOT NULL DEFAULT ''");
   addColumn('feature_requests', 'status', "TEXT NOT NULL DEFAULT ''");
   addColumn('vikunja_projects', 'status_buckets', "TEXT NOT NULL DEFAULT '{}'");
+  // 0.6: start/stop/restart split out of can_control. Existing control grants keep all three (once).
+  const grantCols = db.prepare('PRAGMA table_info(container_grants)').all() as Array<{ name: string }>;
+  const splitActions = !grantCols.some((c) => c.name === 'can_start');
+  addColumn('container_grants', 'can_start', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn('container_grants', 'can_stop', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn('container_grants', 'can_restart', 'INTEGER NOT NULL DEFAULT 0');
+  if (splitActions) db.exec('UPDATE container_grants SET can_start = 1, can_stop = 1, can_restart = 1 WHERE can_control = 1');
 
   // A run left 'running' means the process died mid-run (container restart). Close it out.
   db.prepare(`UPDATE script_runs SET status = 'error', finished_at = datetime('now'),
@@ -315,15 +325,18 @@ export function listContainerGrants(containerId?: number): ContainerGrant[] {
 
 export function setContainerGrants(
   containerId: number,
-  grants: Array<SubjectRef & { can_view: boolean; can_control: boolean; can_logs: boolean }>,
+  grants: Array<SubjectRef & { can_view: boolean; can_start: boolean; can_stop: boolean; can_restart: boolean; can_logs: boolean }>,
 ): void {
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM container_grants WHERE container_id = ?').run(containerId);
     const ins = db.prepare(`INSERT INTO container_grants
-      (container_id, subject_type, subject_id, subject_name, can_view, can_control, can_logs) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      (container_id, subject_type, subject_id, subject_name, can_view, can_control, can_start, can_stop, can_restart, can_logs)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const g of grants) {
+      const control = g.can_start || g.can_stop || g.can_restart;
       ins.run(containerId, g.subject_type, g.subject_id, g.subject_name || '',
-        g.can_view || g.can_control || g.can_logs ? 1 : 0, g.can_control ? 1 : 0, g.can_logs ? 1 : 0);
+        g.can_view || control || g.can_logs ? 1 : 0, control ? 1 : 0,
+        g.can_start ? 1 : 0, g.can_stop ? 1 : 0, g.can_restart ? 1 : 0, g.can_logs ? 1 : 0);
     }
   });
   tx();
